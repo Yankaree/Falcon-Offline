@@ -34,6 +34,10 @@ struct MobPose {
     float hurt = 0.0f;   // 0..1: how red the mob is from a blow (it fades in half a second)
     float death = 0.0f;  // ticks since it died (0: alive): it falls over on its side
     float swell = 0.0f;  // a creeper about to go off: how far its fuse has come, 0..1
+    // A boat: how far each paddle has rowed (radians, AbstractBoat.getRowingTime), left then right; 0 for a paddle at rest.
+    std::array<float, 2> paddleRowing{};
+    // A boat that has just been hit rocks about its length by this many degrees (AbstractBoatRenderer's hurtTime shake).
+    float boatShake = 0.0f;
 };
 
 // The mobs of a server, drawn from the game's own models (entity-models.json) and pictures (textures/entity): the mob types in the table of mob_renderer.cpp (about fifty of

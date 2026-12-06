@@ -1019,6 +1019,10 @@ void GameSession::renderRemotePlayers(const std::array<double, 3>& camPos) {
             mob.walkPosition = p.walkPosition - p.walkSpeed * (1.0f - partial);
             mob.walkSpeed = std::min(1.0f, p.walkSpeedO + (p.walkSpeed - p.walkSpeedO) * partial);
             mob.ageTicks = playerAgeTicks_ + partialTick_;
+            if (boat_ && id == boatEntity_) {  // the boat this machine drives: its oars are the ones this machine turns
+                mob.paddleRowing[0] = boat_->rowingTime(0, partial);
+                mob.paddleRowing[1] = boat_->rowingTime(1, partial);
+            }
             mob.standFlags = p.standFlags;
             mob.standPose = p.standPose;
             int mobSky = 15, mobBlock = 0;

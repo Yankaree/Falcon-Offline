@@ -219,6 +219,19 @@ std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& s
         items.push_back(std::move(t));
     }
     root.put("items", NbtTag::ofList(std::move(items)));
+    {
+        std::vector<NbtTag> boats;
+        for (const SavedBoat& b : save.boats) {
+            NbtTag t = NbtTag::compound();
+            t.put("type", NbtTag::ofString(b.type));
+            t.put("x", dbl(b.x)).put("y", dbl(b.y)).put("z", dbl(b.z));
+            t.put("yaw", flt(static_cast<double>(b.yaw)));
+            t.put("vx", dbl(b.vx)).put("vy", dbl(b.vy)).put("vz", dbl(b.vz));
+            t.put("deltaRotation", flt(static_cast<double>(b.deltaRotation)));
+            boats.push_back(std::move(t));
+        }
+        root.put("boats", NbtTag::ofList(std::move(boats)));
+    }
     if (save.containers.type == NbtTag::Type::List) root.put("containers", save.containers);
     {
         std::vector<NbtTag> ender;
@@ -332,6 +345,22 @@ bool readWorldSave(const std::filesystem::path& file, WorldSave& save, WorldEdit
                 e.pickupDelay = static_cast<int>(t.getInt("pickupDelay", 0));
                 e.bobOffset = static_cast<float>(t.getDouble("bob"));
                 loaded.items.push_back(std::move(e));
+            }
+        }
+        if (const NbtTag* boats = root->get("boats"); boats != nullptr && boats->type == NbtTag::Type::List) {
+            for (const NbtTag& t : boats->items) {
+                SavedBoat b;
+                b.type = t.getString("type");
+                if (b.type.empty()) continue;
+                b.x = t.getDouble("x");
+                b.y = t.getDouble("y");
+                b.z = t.getDouble("z");
+                b.yaw = static_cast<float>(t.getDouble("yaw"));
+                b.vx = t.getDouble("vx");
+                b.vy = t.getDouble("vy");
+                b.vz = t.getDouble("vz");
+                b.deltaRotation = static_cast<float>(t.getDouble("deltaRotation"));
+                loaded.boats.push_back(std::move(b));
             }
         }
         if (const NbtTag* c = root->get("containers"); c != nullptr && c->type == NbtTag::Type::List) loaded.containers = *c;

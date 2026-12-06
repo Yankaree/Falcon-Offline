@@ -11,6 +11,8 @@ namespace {
 
 constexpr float kHeightF = 0.5625f;
 constexpr float kWidthF = 1.375f;
+// AbstractBoat.PADDLE_SPEED: an eighth of a turn a tick.
+constexpr float kPaddleSpeed = 3.14159265358979f / 8.0f;
 
 // The water in a block: its fluid state is water (water itself, a waterlogged block, kelp ...) and how high it stands.
 bool waterAt(const Level& level, int bx, int by, int bz, float& height, bool& source) {
@@ -27,6 +29,16 @@ bool waterAt(const Level& level, int bx, int by, int bz, float& height, bool& so
 Aabb BoatBody::boundingBox() const {
     const double half = static_cast<double>(kWidthF / 2.0f);
     return {x - half, y, z - half, x + half, y + static_cast<double>(kHeightF), z + half};
+}
+
+bool BoatBody::collides(const Level& level) const { return aabbCollides(level, boundingBox()); }
+
+bool boatWaterSurfaceAt(const Level& level, int bx, int by, int bz, double& surface) {
+    float height = 0.0f;
+    bool source = false;
+    if (!waterAt(level, bx, by, bz, height, source)) return false;
+    surface = static_cast<double>(by) + static_cast<double>(height);
+    return true;
 }
 
 // AbstractBoat.isUnderwater: water over the whole of the boat's top (a hair above it). Still water gives UnderWater, any flowing water UnderFlowingWater.
@@ -234,6 +246,29 @@ void BoatBody::tick(const Level& level, const BoatInput& input) {
     floatBoat(level);
     controlBoat(input);
     move(level);
+    // AbstractBoat.tick: the shake of a blow counts down, and the damage heals a point a tick.
+    if (hurtTime > 0) --hurtTime;
+    if (damage > 0.0f) damage = std::max(0.0f, damage - 1.0f);
+    // AbstractBoat.tick: a paddle that rows moves on an eighth of a turn a tick; one that rests is set back to nothing.
+    paddlePositions_[0] = paddleLeft ? paddlePositions_[0] + kPaddleSpeed : 0.0f;
+    paddlePositions_[1] = paddleRight ? paddlePositions_[1] + kPaddleSpeed : 0.0f;
+}
+
+// VehicleEntity.hurtServer: the way it is hit flips, it rocks for ten ticks, and the blow counts ten times its damage.
+void BoatBody::hurt(float amount) {
+    hurtDir = -hurtDir;
+    hurtTime = 10;
+    damage += amount * 10.0f;
+}
+
+// AbstractBoat.getRowingTime: the rowing angle between the last two ticks (from an eighth of a turn back), or nothing while the paddle is still.
+float BoatBody::rowingTime(int paddle, float partialTick) const {
+    const bool rowing = paddle == 0 ? paddleLeft : paddleRight;
+    if (!rowing) return 0.0f;
+    const float position = paddlePositions_[paddle == 0 ? 0 : 1];
+    const float from = position - kPaddleSpeed;
+    const float t = std::clamp(partialTick, 0.0f, 1.0f);
+    return from + (position - from) * t;
 }
 
 std::array<double, 3> BoatBody::seat(bool raft, int index, int riders) const {

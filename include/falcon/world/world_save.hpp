@@ -58,12 +58,22 @@ struct SavedPlayer {
     std::vector<std::pair<int, ItemStack>> inventory;  // (slot, stack) of the non-empty slots
 };
 
+// A boat that was put down in a dimension: what it is (its item/entity name, "oak_boat"), where, which way it points and how it was moving.
+struct SavedBoat {
+    std::string type;
+    double x = 0.0, y = 0.0, z = 0.0;
+    float yaw = 0.0f;
+    double vx = 0.0, vy = 0.0, vz = 0.0;
+    float deltaRotation = 0.0f;
+};
+
 // One world's own save, <world folder>/falcon_save.dat: the player and the items lying about (as gzip NBT), and the block edits.
 struct WorldSave {
     static constexpr int kVersion = 1;
     bool hasPlayer = false;
     SavedPlayer player;
     std::vector<ItemEntity> items;
+    std::vector<SavedBoat> boats;  // the boats the player put down in this dimension
     std::map<std::string, std::string> gameRules;  // the game rules that differ from their defaults (/gamerule)
     int difficulty = -1;                           // -1: not stored
     std::map<std::string, std::int64_t> stats;     // the statistics ("custom/jump", "mined/stone", ...)

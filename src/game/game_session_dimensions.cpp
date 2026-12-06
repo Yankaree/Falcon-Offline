@@ -53,6 +53,7 @@ bool GameSession::prepareDimension(int dimension) {
     std::string readError;
     if (info_.madeByFalcon && readWorldSave(dimensionSavePath(dimension), saved, *dim.edits, *registry_, readError)) {
         dim.items = std::move(saved.items);
+        dim.boats = std::move(saved.boats);
         dim.containers = std::move(saved.containers);
         dim.mobs = std::move(saved.mobs);
     }
@@ -63,6 +64,7 @@ bool GameSession::prepareDimension(int dimension) {
 void GameSession::stashDimension() {
     DimensionState& dim = dims_[static_cast<std::size_t>(dimension_)];
     dim.items = itemEntities_.items();
+    dim.boats = savedBoats();
     dim.containers = storages_.toNbt();
     if (mobSim_) dim.mobs = mobSim_->toNbt();
     dim.visited = true;
@@ -82,6 +84,7 @@ void GameSession::travelTo(int dimension, double x, double y, double z, bool por
     storages_.fromNbt(dim.containers);
     if (dim.containers.type != NbtTag::Type::Compound) storages_.clear();
     for (const ItemEntity& item : dim.items) itemEntities_.items().push_back(item);
+    loadBoats(dim.boats);
     if (physics_) physics_->reset();
     fluids_.reset();
     lavaFluids_.reset();

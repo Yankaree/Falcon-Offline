@@ -560,6 +560,7 @@ int Client::run() {
     bool quitWorldRequested = false;
     std::vector<std::string> pendingEdits = options_.edits;
     std::vector<std::string> pendingGives = options_.give;
+    bool testBoatsSpawned = false;
     std::optional<std::array<float, 4>> pendingVitals = options_.vitals;
     std::optional<long long> pendingTime = options_.dayTime;
     std::optional<double> pendingDropFrom = options_.dropFrom;
@@ -1031,6 +1032,19 @@ int Client::run() {
                 if (!session->giveItem(spec)) falcon::log::line("--give: no item called '%s'\n", spec.c_str());
             }
             pendingGives.clear();
+        }
+        if (session != nullptr && session->ready() && !testBoatsSpawned) {  // FALCON_TEST_BOATS=oak_boat[,bamboo_raft]: a boat of each put down in front of the player
+            testBoatsSpawned = true;
+            if (const char* list = std::getenv("FALCON_TEST_BOATS"); list != nullptr) {
+                const std::string names = list;
+                for (std::size_t at = 0; at < names.size();) {
+                    const std::size_t comma = names.find(',', at);
+                    const std::string name = names.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+                    if (!name.empty() && !session->spawnTestBoat(name)) falcon::log::line("FALCON_TEST_BOATS: no boat called '%s'\n", name.c_str());
+                    if (comma == std::string::npos) break;
+                    at = comma + 1;
+                }
+            }
         }
         if (session != nullptr && session->ready() && pendingDropFrom) {  // --drop-from
             Player& p = session->player();

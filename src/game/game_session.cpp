@@ -351,6 +351,7 @@ void GameSession::loadSave() {
         inventory_.setSelected(p.selectedSlot);
     }
     for (const ItemEntity& e : saved.items) itemEntities_.items().push_back(e);
+    loadBoats(saved.boats);
     storages_.fromNbt(saved.containers);
     for (const auto& [slot, stack] : saved.enderChest) enderChest_.item(slot) = stack;
     for (const auto& [rule, value] : saved.gameRules) {  // /gamerule settings come back and take effect again
@@ -393,6 +394,7 @@ void GameSession::save() {
     }
     stashDimension();  // (what is lying about and walking now goes into its dimension's own part)
     out.items = dims_[0].items;
+    out.boats = dims_[0].boats;
     out.containers = dims_[0].containers;
     for (int slot = 0; slot < enderChest_.size(); ++slot) {
         if (!enderChest_.item(slot).isEmpty()) out.enderChest.emplace_back(slot, enderChest_.item(slot));
@@ -412,6 +414,7 @@ void GameSession::save() {
         if (!dim.visited || !dim.edits) continue;
         WorldSave other;
         other.items = dim.items;
+        other.boats = dim.boats;
         other.containers = dim.containers;
         other.mobs = dim.mobs;
         const std::string otherError = writeWorldSave(dimensionSavePath(d), other, *dim.edits, *registry_);
@@ -476,6 +479,14 @@ IrisFrame GameSession::irisFrame(int framebufferWidth, int framebufferHeight, fl
     return frame;
 }
 
+// Entity.getViewYRot: the look eases from the yaw of the tick before to this tick's; the mouse turns both (Player.turn), so it is not delayed.
+float GameSession::viewYaw() const {
+    float delta = std::fmod(player_.yaw - player_.yawO, 360.0f);
+    if (delta >= 180.0f) delta -= 360.0f;
+    if (delta < -180.0f) delta += 360.0f;
+    return player_.yawO + delta * static_cast<float>(partialTick_);
+}
+
 Camera GameSession::camera() const {
     Camera c;
     // Between two ticks the camera is between the player's last two positions, and its eye height eases when crouching.
@@ -483,7 +494,7 @@ Camera GameSession::camera() const {
     c.x = eye[0];
     c.y = eye[1];
     c.z = eye[2];
-    c.look = {player_.yaw, player_.pitch};  // the mouse moves the view at once, between ticks too
+    c.look = {viewYaw(), player_.pitch};  // the mouse moves the view at once, between ticks too
     c.fov = static_cast<float>(services_.options.fov) * (fovModifierO_ + (fovModifier_ - fovModifierO_) * static_cast<float>(partialTick_));
     if (services_.options.bobView && !pinnedPose_) {
         const ViewBob bob = player_.viewBob(partialTick_);
@@ -502,7 +513,7 @@ Camera GameSession::camera() const {
     // hit of eight rays from the corners of a small box round the eye); in front the camera looks back at the player.
     if (perspective_ != 0 && ready_) {
         const bool front = perspective_ == 2;
-        const Look look{front ? player_.yaw + 180.0f : player_.yaw, front ? -player_.pitch : player_.pitch};
+        const Look look{front ? viewYaw() + 180.0f : viewYaw(), front ? -player_.pitch : player_.pitch};
         const auto forward = look.forward();
         double distance = 4.0;
         for (int i = 0; i < 8; ++i) {
@@ -559,6 +570,7 @@ void GameSession::applyLook(bool active) {
     const double lookScale = usingSpyglass_ ? static_cast<double>(fovModifier_) : 1.0;
     player_.turn(dx * f3x8 * lookScale * (services_.options.invertXMouse ? -1.0 : 1.0), dy * f3x8 * lookScale * (services_.options.invertYMouse ? -1.0 : 1.0));
     if (boat_ && riding()) clampRiderYaw(boat_->yaw);  // (Entity.turn: the vehicle is told, and a boat holds the rider's head within 105 degrees)
+    if (LocalBoat* local = ridingLocalBoat() ? localBoat(ridingBoatId_) : nullptr) clampRiderYaw(local->body.yaw);
 }
 
 PlayerInput GameSession::sampleInput() const {

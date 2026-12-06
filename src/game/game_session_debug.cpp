@@ -123,6 +123,12 @@ std::vector<WorldRenderer::DebugLine> GameSession::debugGizmos() {
                 hitbox(out, lerp(m.xo, m.x), lerp(m.yo, m.y), lerp(m.zo, m.z), m.width, m.height, static_cast<double>(m.height) * 0.85, &look, m.vx, m.vy, m.vz);
             }
         }
+        for (const LocalBoat& boat : localBoats_) {
+            const float turned = std::fmod(boat.body.yaw - boat.yawo + 540.0f, 360.0f) - 180.0f;  // (the short way round)
+            const std::array<double, 3> look = lookOf(boat.yawo + turned * static_cast<float>(t), 0.0f);
+            hitbox(out, lerp(boat.xo, boat.body.x), lerp(boat.yo, boat.body.y), lerp(boat.zo, boat.body.z), BoatBody::kWidth, BoatBody::kHeight,
+                   BoatBody::kHeight * 0.85, &look, boat.body.vx, boat.body.vy, boat.body.vz);
+        }
         for (const ItemEntity& e : itemEntities_.items()) {
             hitbox(out, lerp(e.xo, e.x), lerp(e.yo, e.y), lerp(e.zo, e.z), ItemEntity::kSize, ItemEntity::kSize, ItemEntity::kSize * 0.85, nullptr, e.vx, e.vy, e.vz);
         }

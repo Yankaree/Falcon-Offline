@@ -321,9 +321,13 @@ void test_boat() {
         for (int i = 0; i < 60; ++i) boat.tick(level, forward);
         CHECK(closeTo(boat.vz, 0.4, 0.005) && std::abs(boat.vx) < 1e-9 && boat.z > 35.0);
         CHECK(boat.paddleLeft && boat.paddleRight);  // (forward: both paddles)
+        // AbstractBoat.getRowingTime: between the last two ticks the oars are an eighth of a turn apart, and they ease across that
+        CHECK(closeTo(boat.rowingTime(0, 1.0f) - boat.rowingTime(0, 0.0f), 3.14159265f / 8.0f, 1e-4f));
+        CHECK(boat.rowingTime(0, 0.5f) > 0.0f);
         // let go: the speed dies away by the 0.9 of the water
         for (int i = 0; i < 40; ++i) boat.tick(level, {});
         CHECK(boat.vz < 0.4 * std::pow(0.9, 39));
+        CHECK(boat.rowingTime(0, 0.5f) == 0.0f && boat.rowingTime(1, 0.5f) == 0.0f);  // (still oars rest)
     }
     {  // turning right (D) adds a degree a tick to the rate, which the water holds down to 10 a tick; one side alone also gives a little way (0.005) and only that paddle moves
         BoatBody boat = settled();
@@ -347,6 +351,34 @@ void test_boat() {
         for (int i = 0; i < 60; ++i) boat.tick(level, forward);
         CHECK(boat.status() == BoatStatus::OnLand && boat.onGround);
         CHECK(closeTo(boat.vz, 0.1, 0.002));
+    }
+    {  // on ice the drag is the ice's friction (0.98, not the 0.6 of dirt): the same push carries it much further, and it keeps
+       // gliding after the keys are let go
+        for (int x = 19; x <= 22; ++x) {
+            for (int z = -1; z <= 48; ++z) level.setBlock(x, -61, z, falcon::commonBlocks().ice);
+        }
+        BoatBody boat;
+        boat.x = 20.5;
+        boat.y = -60.0;
+        boat.z = 0.5;
+        BoatInput forward;
+        forward.up = true;
+        for (int i = 0; i < 10; ++i) boat.tick(level, forward);
+        CHECK(boat.status() == BoatStatus::OnLand && boat.onGround);
+        CHECK(boat.vz > 0.3 && boat.z > 1.0);  // (dirt is already down to 0.1 by now)
+        for (int i = 0; i < 10; ++i) boat.tick(level, {});
+        CHECK(boat.vz > 0.2);  // a glide the dirt's 0.6 would have stopped
+    }
+    {  // a blow (VehicleEntity.hurtServer): ten times its damage, rocking for ten ticks, and the damage heals a point a tick; it breaks past 40
+        BoatBody boat = settled();
+        boat.hurt(1.0f);
+        CHECK(closeTo(boat.damage, 10.0f, 1e-6) && boat.hurtTime == 10 && boat.hurtDir == -1);
+        for (int i = 0; i < 3; ++i) boat.hurt(1.0f);
+        CHECK(closeTo(boat.damage, 40.0f, 1e-6) && boat.hurtDir == 1);  // (the way it rocks flips with each blow; 40 is not broken yet)
+        boat.tick(level, {});
+        CHECK(closeTo(boat.damage, 39.0f, 1e-6) && boat.hurtTime == 9);
+        boat.hurt(1.0f);
+        CHECK(boat.damage > 40.0f);
     }
     {  // against the wall (east is yaw -90): it stops with its side flush, half its width from the wall, and loses its speed there
         BoatBody boat = settled();

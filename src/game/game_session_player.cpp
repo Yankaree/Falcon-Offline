@@ -89,7 +89,38 @@ void GameSession::tickPlayer(double seconds, bool steering) {
         bool jumpedThisTick = false;
         if (!pinnedPose_ && !sleeping_) {  // (a pinned camera, for screenshots, freezes the player; the world goes on)
             const double vx = player_.vx, vy = player_.vy, vz = player_.vz;  // (what it was going at, for a splash)
-            if (riding()) {
+            if (ridingLocalBoat() && input.shift) dismountLocalBoat();
+            BoatInput boatKeys;
+            boatKeys.left = input.left;
+            boatKeys.right = input.right;
+            boatKeys.up = input.forward;
+            boatKeys.down = input.backward;
+            tickLocalBoats(boatKeys, steering);
+            if (ridingLocalBoat()) {
+                LocalBoat* local = localBoat(ridingBoatId_);
+                player_.xo = player_.x;
+                player_.yo = player_.y;
+                player_.zo = player_.z;
+                player_.yawO = player_.yaw;
+                player_.pitchO = player_.pitch;
+                player_.vx = player_.vy = player_.vz = 0.0;
+                player_.fallDistance = 0.0;
+                if (local != nullptr) {
+                    const bool raft = local->type.size() >= 5 && local->type.compare(local->type.size() - 5, 5, "_raft") == 0;
+                    const std::array<double, 3> seat = local->body.seat(raft, 0, 1);
+                    // The seat itself, without Player.setPosition: that one also moves the "where the player was a tick ago" to the
+                    // seat, which left the camera stepping to the boat's new place every tick instead of easing along (Entity.setPos
+                    // does not touch it; the game sets the old position in baseTick).
+                    player_.x = seat[0];
+                    player_.y = seat[1];
+                    player_.z = seat[2];
+                    player_.yaw += local->body.deltaRotation;  // (AbstractBoat.positionRider: the rider turns with the boat)
+                    clampRiderYaw(local->body.yaw);
+                    player_.onGround = local->body.onGround;
+                    player_.horizontalCollision = local->body.horizontalCollision;
+                }
+                player_.usingItem = false;
+            } else if (riding()) {
                 tickRiding(input);
             } else {
                 if (ridingEntity_ >= 0 || boat_) leaveVehicle();
@@ -383,7 +414,7 @@ void GameSession::tickStatistics(bool jumped) {
         causeExhaustion(player_.sprinting ? 0.2f : 0.05f);  // Player.jumpFromGround
     }
     const std::array<double, 3> now = {player_.x, player_.y, player_.z};
-    if (statPositionKnown_ && !riding()) {
+    if (statPositionKnown_ && !riding() && !ridingLocalBoat()) {
         const double dx = now[0] - statPosition_[0], dy = now[1] - statPosition_[1], dz = now[2] - statPosition_[2];
         const double flat = std::hypot(dx, dz);
         if (flat < 10.0 && std::abs(dy) < 10.0) {  // (a jump of more than that is a teleport or a portal, not a walk)

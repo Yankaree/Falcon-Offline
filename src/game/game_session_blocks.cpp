@@ -63,30 +63,39 @@ int GameSession::hurtMobsOfType(const std::string& species, float amount) {
     return hit;
 }
 
-// The item's damage scaled by how far the attack cooldown has come (0.2 to 1), half as much again for a critical hit (falling, in the open, once the cooldown is nearly up),
-// a push away that is stronger when sprinting; a weapon wears a little.
-void GameSession::attackMob(int id) {
+// Player.attack's damage: the item's damage scaled by how far the attack cooldown has come (0.2 to 1), half as much again for a
+// critical hit (falling, in the open, once the cooldown is nearly up), and a falling mace's smash.
+GameSession::Blow GameSession::blowDamage() {
     const ItemStack& held = inventory_.selectedItem();
+    Blow blow;
     const float base = held.isEmpty() ? 1.0f : held.type().attackDamage();
     const float speed = held.isEmpty() ? 4.0f : held.type().attackSpeed();
-    const float strength = std::clamp((static_cast<float>(sinceAttack_) + 0.5f) / (20.0f / speed), 0.0f, 1.0f);
-    float damage = base * (0.2f + strength * strength * 0.8f);
-    const bool strong = strength > 0.9f;
-    const bool crit = strong && player_.fallDistance > 0.0 && !player_.onGround && !player_.inWater && !player_.sprinting;
-    if (crit) damage *= 1.5f;
+    blow.strength = std::clamp((static_cast<float>(sinceAttack_) + 0.5f) / (20.0f / speed), 0.0f, 1.0f);
+    blow.damage = base * (0.2f + blow.strength * blow.strength * 0.8f);
+    blow.crit = blow.strength > 0.9f && player_.fallDistance > 0.0 && !player_.onGround && !player_.inWater && !player_.sprinting;
+    if (blow.crit) blow.damage *= 1.5f;
     // MaceItem: a falling smash adds 4 damage a block fallen (three blocks is the base cap) and
     // uses the fall up. Density would raise the cap; enchantments are not modelled.
-    const bool maceSmash = !held.isEmpty() && held.type().name == "mace" && player_.fallDistance > 0.0 && !player_.onGround;
-    if (maceSmash) {
+    if (!held.isEmpty() && held.type().name == "mace" && player_.fallDistance > 0.0 && !player_.onGround) {
         const float fallen = static_cast<float>(std::min(player_.fallDistance, 3.0));
-        damage += 4.0f * fallen;
+        blow.damage += 4.0f * fallen;
         player_.fallDistance = 0.0;
         playWorldSound("item.mace.smash_ground", SoundSource::Players, 1.0f, 1.0f);
     }
+    return blow;
+}
+
+// The player hits a mob: the blow, a push away that is stronger when sprinting, the sounds, and a weapon that wears a little.
+void GameSession::attackMob(int id) {
+    const ItemStack& held = inventory_.selectedItem();
+    const Blow blow = blowDamage();
+    const float damage = blow.damage;
+    const bool strong = blow.strength > 0.9f;
+    const bool crit = blow.crit;
     const bool sprintHit = strong && player_.sprinting;
     const std::string sound = crit ? "entity.player.attack.crit" : strong ? (player_.sprinting ? "entity.player.attack.knockback" : "entity.player.attack.strong") : "entity.player.attack.weak";
     playWorldSound(sound, SoundSource::Players, 1.0f, 1.0f);
-    causeExhaustion(0.1f);  // 
+    causeExhaustion(0.1f);  //
     if (mobSim_) {
         std::string species;  // (what the blow killed, for the statistics)
         bool wasAlive = false;
@@ -352,7 +361,7 @@ void GameSession::interact(double dt, bool active) {
                                                 "shears", "honey_bottle", "saddle", "name_tag", "bone", "item_frame", "glow_item_frame", "painting", "armor_stand",
                                                 "end_crystal", "egg", "snowball", "ender_pearl", "experience_bottle", "wind_charge", "minecart", "oak_boat"};
         for (const char* name : kUseItems) if (mainName == name) mainUse = true;
-        if (mainName.ends_with("_boat") || mainName.ends_with("_minecart") || mainName.ends_with("_bucket") || mainName.ends_with("_shovel") ||
+        if (mainName.ends_with("_boat") || mainName.ends_with("_raft") || mainName.ends_with("_minecart") || mainName.ends_with("_bucket") || mainName.ends_with("_shovel") ||
             mainName.ends_with("_hoe") || mainName.ends_with("_spear")) mainUse = true;
         if (mainName.ends_with("_sword") || mainName.ends_with("_pickaxe") || mainName == "mace") mainUse = false;
         if (mainName.ends_with("_axe")) {  // the axe strips only a log, wood, stem or hyphae; elsewhere the offhand may act
@@ -381,9 +390,22 @@ void GameSession::interact(double dt, bool active) {
             breakCooldown_ = kRepeatDelay;  // one click = one hit, not two
         }
     }
-    if (!remote_ && attack && mobSim_ && info_.gameType != 3) {  // a mob under the crosshair, nearer than what is behind it, is hit (not dug at)
-        const int mob = mobSim_->pick(eye, look, std::min(entityReach, target_ ? target_->distance : entityReach));
-        if (mob >= 0) {
+    if (!remote_ && attack && info_.gameType != 3 && (mobSim_ || !localBoats_.empty())) {  // a mob or boat under the crosshair, nearer than what is behind it, is hit (not dug at)
+        const double pickReach = std::min(entityReach, target_ ? target_->distance : entityReach);
+        double mobDistance = pickReach, boatDistance = pickReach;
+        const int mob = mobSim_ ? mobSim_->pick(eye, look, pickReach, &mobDistance) : -1;
+        const int boat = localBoatUnderCrosshair(eye, look, pickReach, &boatDistance);
+        if (boat >= 0 && (mob < 0 || boatDistance <= mobDistance)) {
+            stopDigging();
+            if (freshPress) {
+                attackLocalBoat(boat);
+                swingArm();
+                sinceAttack_ = 0;
+            }
+            attack = false;
+            hitEntity = true;
+            breakCooldown_ = kRepeatDelay;  // one click = one hit, not two
+        } else if (mob >= 0) {
             stopDigging();
             if (freshPress) {
                 attackMob(mob);
@@ -413,6 +435,28 @@ void GameSession::interact(double dt, bool active) {
         }
     }
     if (info_.gameType >= 2) return;
+    if (!remote_ && use && placeCooldown_ <= 0.0 && !ridingLocalBoat()) {
+        // A right click on a boat boards it (Boat.interact), with anything in the hand; then a boat item puts a boat down
+        // (BoatItem.use) on the water, ice or ground that is looked at.
+        if (!player_.sneaking) {
+            const double boatReach = target_ ? std::min(entityReach, target_->distance) : entityReach;  // (not through a wall)
+            const int boatId = localBoatUnderCrosshair(eye, look, boatReach);
+            if (boatId >= 0) {
+                boardLocalBoat(boatId);
+                placeCooldown_ = kRepeatDelay;
+                swingArm(useOffHand);
+                return;
+            }
+        }
+        const std::string& itemName = useStack.type().name;
+        const bool boatItem = !useStack.isEmpty() && itemName.size() > 5 &&
+                              (itemName.compare(itemName.size() - 5, 5, "_boat") == 0 || itemName.compare(itemName.size() - 5, 5, "_raft") == 0);
+        if (boatItem && placeBoat(useStack)) {
+            placeCooldown_ = kRepeatDelay;
+            swingArm(useOffHand);
+            return;
+        }
+    }
     if (!attack && !hitEntity) {  // (a mob hit keeps the cooldown it just set, so the click cannot dig the block behind it)
         breakCooldown_ = 0.0;
         stopDigging();

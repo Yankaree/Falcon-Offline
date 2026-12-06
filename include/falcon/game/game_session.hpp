@@ -21,6 +21,7 @@
 #include "falcon/render/player_body.hpp"
 #include "falcon/world/boat.hpp"
 #include "falcon/world/block_containers.hpp"
+#include "falcon/world/world_save.hpp"
 #include "falcon/world/item_entity.hpp"
 #include "falcon/world/mob.hpp"
 #include "falcon/platform/window.hpp"
@@ -221,6 +222,9 @@ public:
     [[nodiscard]] bool advancedTooltips() const { return advancedTooltips_; }
     // Puts "diamond_pickaxe" or "apple:5" (an item and a count) into the inventory (--give). False if the item does not exist.
     bool giveItem(const std::string& spec);
+    // FALCON_TEST_BOATS: puts one of that boat ("oak_boat") down two and a half blocks in front of the player once the world is open (a
+    // test aid, as FALCON_TEST_MOBS is). False for a name that is not a boat.
+    bool spawnTestBoat(const std::string& type);
     // Everything thrown out of a menu or with Q (or lost at death) becomes an item in the world; this counts them.
     [[nodiscard]] int droppedCount() const { return droppedCount_; }
     // The items lying in the world.
@@ -360,6 +364,31 @@ private:
     void fizzAt(int x, int y, int z);
     void tickFluids();
     void holdForLoading();  // the loading screen until the chunks round the player are there (a teleport far away)
+    // ---- boats put down in a world of this computer (game_session_boats.cpp) ----
+    struct LocalBoat {
+        BoatBody body;
+        std::string type;  // "oak_boat", "bamboo_raft": its item and the entity model to draw
+        int id = 0;
+        double xo = 0.0, yo = 0.0, zo = 0.0;  // where it was a tick ago, for the frames between ticks
+        float yawo = 0.0f;
+        int paddleSoundTicks = 0;
+    };
+    bool placeBoat(ItemStack& stack);  // BoatItem.use: one on the water, ice or ground the player looks at
+    // The boat under the crosshair (its id, or -1): the one a right click boards, or a left click hits. `distance` is where the line met it.
+    [[nodiscard]] int localBoatUnderCrosshair(const std::array<double, 3>& eye, const std::array<double, 3>& look, double maxDistance, double* distance = nullptr) const;
+    [[nodiscard]] LocalBoat* localBoat(int id);
+    void boardLocalBoat(int id);
+    void dismountLocalBoat();
+    // Player.attack on a boat (VehicleEntity.hurtServer): the blow lands; at more than 40 damage the boat breaks and puts itself down.
+    void attackLocalBoat(int id);
+    void destroyLocalBoat(int id, bool dropItem);
+    [[nodiscard]] bool ridingLocalBoat() const { return ridingBoatId_ >= 0; }
+    // One game tick of every boat that is in a loaded chunk; the boat being ridden takes the rider's keys.
+    void tickLocalBoats(const BoatInput& ridden, bool steering);
+    void renderLocalBoats(const std::array<double, 3>& camPos);
+    [[nodiscard]] std::vector<SavedBoat> savedBoats() const;
+    void loadBoats(const std::vector<SavedBoat>& boats);
+
     // ---- the dimensions (game_session_dimensions.cpp) and the portals (game_session_portals.cpp)
     struct DimensionState {
         std::shared_ptr<const worldgen::OverworldGenerator> generator;
@@ -368,6 +397,7 @@ private:
         std::shared_ptr<WorldEdits> edits;
         NbtTag mobs, containers;
         std::vector<ItemEntity> items;
+        std::vector<SavedBoat> boats;
         bool visited = false;
     };
     struct PortalFrame {
@@ -411,6 +441,14 @@ private:
     void tickPortal();
     void tickDragonFight();
     void attackMob(int id);  // the player hits a mob: the damage the held item and the attack cooldown give, the knockback, the sounds
+    // Player.attack's damage now, for any thing that is hit: the item's attack damage scaled by the charge of the cooldown (0.2 to 1),
+    // half as much again for a critical hit, and a mace's falling smash.
+    struct Blow {
+        float damage = 0.0f;
+        float strength = 0.0f;  // how far the attack had charged, 0..1 (the sound and a sprint's second push use it)
+        bool crit = false;
+    };
+    [[nodiscard]] Blow blowDamage();
     // How far the attack has charged (the attack indicator draws this, and a hit's damage is scaled by it).
     [[nodiscard]] float attackStrengthScale();
     void mobHitsPlayer(float amount, double fromX, double fromZ, float knockback);
@@ -676,6 +714,13 @@ private:
     std::optional<BoatBody> boat_;   // the boat the player steers, worked out here
     int boatEntity_ = -1;            // its entity number
     int ridingEntity_ = -1;          // what the player sat in last tick (to see the moment of boarding)
+    std::vector<LocalBoat> localBoats_;  // the boats put down in a world of this computer
+    int nextBoatId_ = 1;
+    int ridingBoatId_ = -1;          // the local boat the player sits in, or -1
+    // The look for this frame: the player's yaw eased from the tick before to this one (Entity.getViewYRot), so that a boat turning its
+    // rider does not snap the view round a degree or ten at each tick. The mouse advances the old yaw with the new one (Player.turn), so it
+    // still moves the view at once between ticks.
+    [[nodiscard]] float viewYaw() const;
     std::unique_ptr<MiningRules> mining_;
     std::unique_ptr<BlockLoot> loot_;
     double placeCooldown_ = 0.0;

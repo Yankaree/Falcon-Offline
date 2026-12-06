@@ -157,6 +157,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         hand_.renderGroundItems(renderer_, renderer_.viewProjection(), camPos, itemEntities_.items(), partialTick_);
         renderRemotePlayers(camPos);
         renderLocalMobs(camPos);
+        renderLocalBoats(camPos);
         renderTestMobs(camPos);
         if (physics_) hand_.renderBlockEntities(renderer_, renderer_.viewProjection(), physics_->fallingBlocks(), physics_->primedTnt(), camPos, partialTick_);
         if (perspective_ != 0 && body_ && info_.gameType != 3) {  // F5: the player seen from outside
@@ -169,14 +170,18 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
             };
             BodyPose pose;
             pose.position = player_.position(partialTick_);
-            pose.bodyYaw = bodyYawOld_ + wrap(bodyYaw_ - bodyYawOld_) * t;
-            pose.headYaw = wrap(player_.yaw - pose.bodyYaw);
+            // On a boat the body faces the way the boat does (AbstractBoat.clampRotation sets the rider's body yaw to the boat's), and only the
+            // head turns with the look.
+            const LocalBoat* riding = ridingLocalBoat() ? localBoat(ridingBoatId_) : nullptr;
+            pose.bodyYaw = riding != nullptr ? riding->yawo + wrap(riding->body.yaw - riding->yawo) * t : bodyYawOld_ + wrap(bodyYaw_ - bodyYawOld_) * t;
+            pose.headYaw = wrap(viewYaw() - pose.bodyYaw);
             pose.headPitch = player_.pitch;
             pose.walkPosition = walkPosition_ - walkSpeed_ * (1.0f - t);
             pose.walkSpeed = std::min(1.0f, walkSpeedOld_ + (walkSpeed_ - walkSpeedOld_) * t);
             pose.attackProgress = hand_.swingProgress(partialTick_, hand_.swingOffHand());
             pose.swingOffHand = hand_.swingOffHand();
             pose.crouching = player_.sneaking;
+            pose.riding = ridingLocalBoat();  // (sitting on the boat: the legs go forward)
             pose.ageTicks = playerAgeTicks_ + partialTick_;
             pose.parts = services_.options.modelParts;
             if (const char* skin = std::getenv("FALCON_BODY_SKIN")) pose.skin = std::atoi(skin);  // (tests: one of the default skins, 0-17)
@@ -259,7 +264,7 @@ void GameSession::renderWorld(int framebufferWidth, int framebufferHeight) {
         frame.width = framebufferWidth;
         frame.height = framebufferHeight;
         frame.partialTick = partialTick_;
-        frame.yaw = player_.yaw;
+        frame.yaw = viewYaw();
         frame.pitch = player_.pitch;
         frame.player = {player_.x, player_.y, player_.z};
         frame.spawn = spawn_;

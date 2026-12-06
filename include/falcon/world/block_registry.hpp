@@ -143,7 +143,7 @@ void installBlockRegistry(std::shared_ptr<const BlockRegistry> registry);
 // does not have is Air.
 struct CommonBlocks {
     Block air{}, stone{}, dirt{}, grassBlock{}, bedrock{}, sand{}, gravel{}, cobblestone{}, water{}, lava{},
-        deepslate{}, oakPlanks{}, oakLog{};
+        deepslate{}, oakPlanks{}, oakLog{}, ice{};
 };
 [[nodiscard]] const CommonBlocks& commonBlocks();
 

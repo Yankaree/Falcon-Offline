@@ -280,6 +280,17 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
         if (EntityPart* part = model.find("inner_glass")) part->rotation = {0.6f * std::sin(t * 0.1f), t * 3.0f * kDegrees, 0.6f * std::cos(t * 0.1f)};
         if (EntityPart* part = model.find("cube")) part->rotation = {0.6f * std::cos(t * 0.1f), t * 3.0f * kDegrees, 0.6f * std::sin(t * 0.1f)};
     }
+    if (loaded.kind == 'B') {  // BoatModel.setupAnim (animatePaddle): each oar is turned by how far it has rowed (the right one keeps its own quarter turn round)
+        const auto paddle = [&model](const char* name, float rowing, bool right) {
+            EntityPart* part = model.find(name);
+            if (part == nullptr) return;
+            const auto lerp = [](float t, float from, float to) { return from + std::clamp(t, 0.0f, 1.0f) * (to - from); };
+            part->rotation[0] = lerp((std::sin(-rowing) + 1.0f) / 2.0f, -kPi / 3.0f, -kPi / 12.0f);
+            part->rotation[1] = right ? kPi : lerp((std::sin(-rowing + 1.0f) + 1.0f) / 2.0f, -kPi / 4.0f, kPi / 4.0f);
+        };
+        paddle("left_paddle", pose.paddleRowing[0], false);
+        paddle("right_paddle", pose.paddleRowing[1], true);
+    }
     const float swingA = std::cos(p) * 1.4f * s, swingB = std::cos(p + kPi) * 1.4f * s;
     if (loaded.kind == 'q') {  // QuadrupedModel.setupAnim: the legs on a diagonal go together
         if (EntityPart* leg = model.find("right_hind_leg")) leg->rotation[0] = swingA;
@@ -316,8 +327,9 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
     }
     const double k = static_cast<double>(loaded.scale);
     Xf entity;
-    if (loaded.kind == 'B') {  // BoatRenderer: up by 0.375, turned about Y, the model's y-down mirrored space flipped, and a quarter turn
+    if (loaded.kind == 'B') {  // BoatRenderer: up by 0.375, turned about Y, rocking where it was hit, the model's y-down mirrored space flipped, and a quarter turn
         entity = mul(scaling({-1.0, -1.0, 1.0}), rotY(90.0 * static_cast<double>(kDegrees)));
+        entity = mul(rotX(static_cast<double>(pose.boatShake) * static_cast<double>(kDegrees)), entity);
         entity = mul(rotY((180.0 - static_cast<double>(pose.bodyYaw)) * static_cast<double>(kDegrees)), entity);
         entity = mul(translation({0.0, 0.375, 0.0}), entity);
     } else if (loaded.kind == 'M') {  // AbstractMinecartRenderer: up by 0.375, turned about Y along the rail, tilted on a slope, the model's mirrored space flipped

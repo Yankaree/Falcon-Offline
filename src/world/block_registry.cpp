@@ -676,6 +676,8 @@ std::shared_ptr<const BlockRegistry> BlockRegistry::makeMinimal() {
     add("sandstone", solid);
     add("glowstone", solid);
     BlockRegistryBuilder::states(*reg).back().emission = 15;
+    add("ice", solid);
+    BlockRegistryBuilder::states(*reg).back().friction = 0.98f;
     add("torch", kStateHasModel);
     BlockRegistryBuilder::states(*reg).back().emission = 14;
     BlockRegistryBuilder::finish(*reg);
@@ -702,7 +704,7 @@ void installBlockRegistry(std::shared_ptr<const BlockRegistry> registry) {
     g_common = {lookup(r, "air"),    lookup(r, "stone"),     lookup(r, "dirt"),        lookup(r, "grass_block"),
                 lookup(r, "bedrock"), lookup(r, "sand"),     lookup(r, "gravel"),      lookup(r, "cobblestone"),
                 lookup(r, "water"),   lookup(r, "lava"),     lookup(r, "deepslate"),   lookup(r, "oak_planks"),
-                lookup(r, "oak_log")};
+                lookup(r, "oak_log"),  lookup(r, "ice")};
 }
 
 bool hasBlockRegistry() { return g_registry != nullptr; }
