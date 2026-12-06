@@ -1,16 +1,189 @@
 #include "falcon/world/world_save.hpp"
 
+#include "falcon/util/log.hpp"
 #include "falcon/world/item_registry.hpp"
 
+#include <stb_image.h>  // (only the declarations: stbi_zlib_decode_malloc)
+
 #include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
+#include <string_view>
 #include <system_error>
+
+// stb_image_write.h compiles its zlib compressor into image.cpp with external linkage; it is declared here to be used.
+extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int data_len, int* out_len, int quality);
 
 namespace falcon {
 
 namespace {
+
+// Every file this makes starts with a magic, so a save from before them (a gzip-wrapped NBT document) is told apart and can be ported.
+constexpr std::array<unsigned char, 8> kSaveMagic{'F', 'A', 'L', 'C', 'O', 'N', 'S', '2'};
+constexpr std::array<unsigned char, 8> kRegionMagic{'F', 'A', 'L', 'C', 'E', 'D', 'T', '2'};
+constexpr int kRegionShift = 5;  // a region file holds the edits of 32 x 32 chunks (the chunks that share their top bits in x and z)
+
+// The file the player and the world are in: a magic, the size the contents had before compression, a byte saying whether they were compressed, and them.
+// zlib shrinks an edit set several times over; when it cannot be used the contents are written as they are, marked so they are read back as they are.
+std::vector<unsigned char> wrap(const std::array<unsigned char, 8>& magic, const std::vector<unsigned char>& raw) {
+    std::vector<unsigned char> out(magic.begin(), magic.end());
+    out.push_back(static_cast<unsigned char>(raw.size() & 0xFF));
+    out.push_back(static_cast<unsigned char>((raw.size() >> 8) & 0xFF));
+    out.push_back(static_cast<unsigned char>((raw.size() >> 16) & 0xFF));
+    out.push_back(static_cast<unsigned char>((raw.size() >> 24) & 0xFF));
+    int length = 0;
+    unsigned char* deflated = stbi_zlib_compress(const_cast<unsigned char*>(raw.data()), static_cast<int>(raw.size()), &length, 6);
+    out.push_back(deflated != nullptr ? 1 : 0);
+    if (deflated != nullptr) {
+        out.insert(out.end(), deflated, deflated + length);
+        std::free(deflated);  // (STBIW_FREE is free)
+    } else {
+        out.insert(out.end(), raw.begin(), raw.end());
+    }
+    return out;
+}
+
+bool unwrap(const std::vector<unsigned char>& bytes, const std::array<unsigned char, 8>& magic, std::vector<unsigned char>& raw) {
+    if (bytes.size() < 13 || !std::equal(magic.begin(), magic.end(), bytes.begin())) return false;
+    const std::uint32_t size = static_cast<std::uint32_t>(bytes[8]) | (static_cast<std::uint32_t>(bytes[9]) << 8) | (static_cast<std::uint32_t>(bytes[10]) << 16) |
+                               (static_cast<std::uint32_t>(bytes[11]) << 24);
+    if (bytes[12] == 1) {
+        int length = 0;
+        char* inflated = stbi_zlib_decode_malloc(reinterpret_cast<const char*>(bytes.data() + 13), static_cast<int>(bytes.size() - 13), &length);
+        if (inflated == nullptr) return false;
+        raw.assign(reinterpret_cast<unsigned char*>(inflated), reinterpret_cast<unsigned char*>(inflated) + length);
+        std::free(inflated);
+    } else if (bytes[12] == 0) {
+        raw.assign(bytes.begin() + 13, bytes.end());
+    } else {
+        return false;
+    }
+    return raw.size() == size;
+}
+
+void putVarint(std::vector<unsigned char>& out, std::uint32_t value) {
+    while (value >= 0x80) {
+        out.push_back(static_cast<unsigned char>((value & 0x7F) | 0x80));
+        value >>= 7;
+    }
+    out.push_back(static_cast<unsigned char>(value));
+}
+
+// Negative numbers in the space of the positive ones, so a chunk or a position of either sign takes a byte or two.
+std::uint32_t zigzag(int value) { return (static_cast<std::uint32_t>(value) << 1) ^ static_cast<std::uint32_t>(value >> 31); }
+int unzigzag(std::uint32_t value) { return static_cast<int>((value >> 1) ^ (0u - (value & 1u))); }
+
+// Reads the varints of a region file; `ok` turns false at the first one the file does not hold (it is damaged or made by something else).
+struct Cursor {
+    const std::vector<unsigned char>& data;
+    std::size_t at = 0;
+    bool ok = true;
+
+    std::uint32_t varint() {
+        std::uint32_t value = 0;
+        for (int shift = 0; shift <= 28; shift += 7) {
+            if (at >= data.size()) {
+                ok = false;
+                return 0;
+            }
+            const unsigned char byte = data[at++];
+            value |= static_cast<std::uint32_t>(byte & 0x7F) << shift;
+            if ((byte & 0x80) == 0) return value;
+        }
+        ok = false;
+        return 0;
+    }
+    std::string text() {
+        const std::uint32_t length = varint();
+        if (!ok || length > data.size() - at) {
+            ok = false;
+            return {};
+        }
+        std::string value(reinterpret_cast<const char*>(data.data()) + at, length);
+        at += length;
+        return value;
+    }
+};
+
+using ChunkEdits = std::vector<std::pair<std::uint32_t, std::uint16_t>>;  // (local position, block state), in position order
+
+struct RegionSnapshot {
+    int x = 0;
+    int z = 0;
+    std::vector<std::pair<ChunkPos, ChunkEdits>> chunks;  // in x then z order
+};
+
+// The region's contents: a palette of the block names its edits use (the same names the version 1 save wrote, so a block this game no longer knows is
+// skipped on load instead of becoming some other block), then per chunk its coordinates and the edits, each position a difference from the one before
+// and each state its palette index. Both are varints: an edit takes two or three bytes instead of the eight of the old NBT int array.
+std::vector<unsigned char> encodeRegion(const RegionSnapshot& region, const BlockRegistry& registry) {
+    std::unordered_map<std::uint16_t, std::uint32_t> paletteIndex;
+    std::vector<std::string> palette;
+    std::vector<std::vector<std::uint32_t>> packed;
+    packed.reserve(region.chunks.size());
+    for (const auto& [pos, edits] : region.chunks) {
+        std::vector<std::uint32_t> entry;
+        entry.reserve(edits.size() * 2);
+        std::uint32_t previous = 0;
+        for (const auto& [key, state] : edits) {
+            auto it = paletteIndex.find(state);
+            if (it == paletteIndex.end()) {
+                it = paletteIndex.emplace(state, static_cast<std::uint32_t>(palette.size())).first;
+                palette.push_back(registry.describe(static_cast<Block>(state)));
+            }
+            entry.push_back(key - previous);
+            entry.push_back(it->second);
+            previous = key;
+        }
+        packed.push_back(std::move(entry));
+    }
+    std::vector<unsigned char> raw;
+    putVarint(raw, static_cast<std::uint32_t>(region.chunks.size()));
+    putVarint(raw, static_cast<std::uint32_t>(palette.size()));
+    for (const std::string& name : palette) {
+        putVarint(raw, static_cast<std::uint32_t>(name.size()));
+        raw.insert(raw.end(), name.begin(), name.end());
+    }
+    for (std::size_t i = 0; i < region.chunks.size(); ++i) {
+        putVarint(raw, zigzag(region.chunks[i].first.x));
+        putVarint(raw, zigzag(region.chunks[i].first.z));
+        putVarint(raw, static_cast<std::uint32_t>(packed[i].size() / 2));
+        for (const std::uint32_t value : packed[i]) putVarint(raw, value);
+    }
+    return raw;
+}
+
+std::filesystem::path regionFile(const std::filesystem::path& directory, int x, int z) {
+    return directory / ("r." + std::to_string(x) + "." + std::to_string(z) + ".falcedit");
+}
+
+bool readFile(const std::filesystem::path& file, std::vector<unsigned char>& bytes) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return false;
+    bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+// Writes the file beside its place and moves it there, so a crash leaves the one that was there, whole.
+std::string writeFileAtomically(const std::filesystem::path& file, const std::vector<unsigned char>& bytes) {
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    const std::filesystem::path temp = file.parent_path() / (file.filename().string() + ".tmp");
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) return "cannot write " + temp.string();
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        out.flush();
+        if (!out) return "cannot write " + temp.string();
+    }
+    std::filesystem::rename(temp, file, ec);
+    if (ec) return "cannot replace " + file.string() + ": " + ec.message();
+    return {};
+}
 
 NbtTag real(NbtTag::Type type, double value) {
     NbtTag t;
@@ -26,13 +199,6 @@ std::uint32_t pack(int x, int y, int z) {
     return static_cast<std::uint32_t>(x & 15) | (static_cast<std::uint32_t>(z & 15) << 4) | (static_cast<std::uint32_t>(y - kMinY) << 8);
 }
 
-bool readFile(const std::filesystem::path& file, std::vector<unsigned char>& bytes) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return false;
-    bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    return true;
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -41,7 +207,9 @@ bool readFile(const std::filesystem::path& file, std::vector<unsigned char>& byt
 void WorldEdits::set(int x, int y, int z, Block block) {
     if (y < kMinY || y >= kMaxY) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    chunks_[{chunkOf(x), chunkOf(z)}][pack(x, y, z)] = static_cast<std::uint16_t>(block);
+    const ChunkPos pos{chunkOf(x), chunkOf(z)};
+    chunks_[pos][pack(x, y, z)] = static_cast<std::uint16_t>(block);
+    dirty_.insert(pos);
     changed_ = true;
 }
 
@@ -119,18 +287,121 @@ bool WorldEdits::fromNbt(const NbtTag& tag, const BlockRegistry& registry) {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     chunks_.clear();
+    dirty_.clear();
     for (const NbtTag& c : chunks->items) {
         const NbtTag* data = c.get("blocks");
         if (data == nullptr || data->type != NbtTag::Type::IntArray) continue;
-        auto& blocks = chunks_[{static_cast<int>(c.getInt("x")), static_cast<int>(c.getInt("z"))}];
+        const ChunkPos pos{static_cast<int>(c.getInt("x")), static_cast<int>(c.getInt("z"))};
+        auto& blocks = chunks_[pos];
         for (std::size_t i = 0; i + 1 < data->numbers.size(); i += 2) {
             const auto index = static_cast<std::size_t>(data->numbers[i + 1]);
             if (index < states.size() && states[index]) blocks[static_cast<std::uint32_t>(data->numbers[i])] = *states[index];
         }
-        if (blocks.empty()) chunks_.erase({static_cast<int>(c.getInt("x")), static_cast<int>(c.getInt("z"))});
+        if (blocks.empty()) {
+            chunks_.erase(pos);
+        } else {
+            dirty_.insert(pos);  // (a world read in the old form is written in the new one at once)
+        }
     }
     changed_ = false;
     return true;
+}
+
+std::string WorldEdits::saveRegions(const std::filesystem::path& directory, const BlockRegistry& registry) {
+    std::vector<RegionSnapshot> regions;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (dirty_.empty()) return {};
+        std::map<std::pair<int, int>, std::size_t> index;
+        for (const ChunkPos& pos : dirty_) {
+            const std::pair<int, int> region{pos.x >> kRegionShift, pos.z >> kRegionShift};
+            if (index.emplace(region, regions.size()).second) regions.push_back({region.first, region.second, {}});
+        }
+        for (const auto& [pos, blocks] : chunks_) {
+            const auto found = index.find({pos.x >> kRegionShift, pos.z >> kRegionShift});
+            if (found == index.end()) continue;  // (in a region nothing changed in)
+            ChunkEdits edits(blocks.begin(), blocks.end());
+            std::sort(edits.begin(), edits.end());
+            regions[found->second].chunks.emplace_back(pos, std::move(edits));
+        }
+        for (RegionSnapshot& region : regions) {
+            std::sort(region.chunks.begin(), region.chunks.end(), [](const std::pair<ChunkPos, ChunkEdits>& a, const std::pair<ChunkPos, ChunkEdits>& b) {
+                return a.first.x != b.first.x ? a.first.x < b.first.x : a.first.z < b.first.z;
+            });
+        }
+        std::sort(regions.begin(), regions.end(), [](const RegionSnapshot& a, const RegionSnapshot& b) { return a.x != b.x ? a.x < b.x : a.z < b.z; });
+    }
+    for (const RegionSnapshot& region : regions) {
+        const std::string error = writeFileAtomically(regionFile(directory, region.x, region.z), wrap(kRegionMagic, encodeRegion(region, registry)));
+        if (!error.empty()) return error;
+        // The file is on disk: its chunks no longer need saving. (The others stay marked if a later region fails.)
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& [pos, edits] : region.chunks) dirty_.erase(pos);
+    }
+    return {};
+}
+
+bool WorldEdits::loadRegionFile(const std::filesystem::path& file, const BlockRegistry& registry) {
+    std::vector<unsigned char> bytes;
+    if (!readFile(file, bytes)) return false;
+    std::vector<unsigned char> raw;
+    if (!unwrap(bytes, kRegionMagic, raw)) return false;
+    Cursor cursor{raw};
+    const std::uint32_t chunkCount = cursor.varint();
+    const std::uint32_t paletteCount = cursor.varint();
+    if (!cursor.ok || paletteCount > 0x10000u || chunkCount > 0x1000000u) return false;  // (a damaged count is not an allocation)
+    std::vector<std::optional<std::uint16_t>> states(paletteCount);
+    for (std::size_t i = 0; i < paletteCount && cursor.ok; ++i) {
+        const std::string name = cursor.text();
+        if (const auto block = registry.parse(name)) states[i] = static_cast<std::uint16_t>(*block);
+    }
+    for (std::uint32_t c = 0; c < chunkCount && cursor.ok; ++c) {
+        const int cx = unzigzag(cursor.varint());
+        const int cz = unzigzag(cursor.varint());
+        const std::uint32_t count = cursor.varint();
+        if (!cursor.ok) break;
+        auto& blocks = chunks_[{cx, cz}];
+        std::uint32_t key = 0;
+        for (std::uint32_t i = 0; i < count && cursor.ok; ++i) {
+            key += cursor.varint();
+            const std::uint32_t which = cursor.varint();
+            if (which < states.size() && states[which]) blocks[key] = *states[which];
+        }
+        if (blocks.empty()) chunks_.erase({cx, cz});
+    }
+    return cursor.ok;
+}
+
+bool WorldEdits::loadRegions(const std::filesystem::path& directory, const BlockRegistry& registry, std::string& error) {
+    error.clear();
+    std::lock_guard<std::mutex> lock(mutex_);
+    chunks_.clear();
+    dirty_.clear();
+    changed_ = false;
+    std::error_code ec;
+    if (!std::filesystem::is_directory(directory, ec)) return true;  // (a world with no edits yet)
+    std::vector<std::filesystem::path> files;
+    for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() == ".falcedit") files.push_back(it->path());
+    }
+    if (ec) {
+        error = "cannot read " + directory.string() + ": " + ec.message();
+        return false;
+    }
+    std::sort(files.begin(), files.end());
+    for (const std::filesystem::path& file : files) {
+        if (!loadRegionFile(file, registry)) falcon::log::line("the edits in %s could not be read (the blocks there are as the generator makes them)\n", file.string().c_str());
+    }
+    return true;
+}
+
+std::filesystem::path editsDirectory(const std::filesystem::path& saveFile) {
+    // falcon_save.dat -> edits, falcon_save_nether.dat -> edits_nether, falcon_save_end.dat -> edits_end.
+    constexpr std::string_view kPrefix = "falcon_save_";
+    const std::string stem = saveFile.stem().string();
+    std::string name = "edits";
+    if (stem.size() > kPrefix.size() && stem.compare(0, kPrefix.size(), kPrefix) == 0) name += "_" + stem.substr(kPrefix.size());
+    return saveFile.parent_path() / name;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -190,7 +461,10 @@ ItemStack stackFromNbt(const NbtTag& tag) {
 // ---------------------------------------------------------------------------------------------------------------
 // The file
 
-std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& save, WorldEdits& edits, const BlockRegistry& registry) {
+namespace {
+
+// The NBT part of a save: the player, the items lying about, the boats and the rest of it. The block edits are not here (their region files are).
+NbtTag saveToNbt(const WorldSave& save) {
     NbtTag root = NbtTag::compound();
     root.put("version", integer(WorldSave::kVersion));
     if (save.hasPlayer) {
@@ -259,126 +533,164 @@ std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& s
         root.put("dragonState", integer(save.dragonState));
         root.put("gameTime", NbtTag::ofInteger(NbtTag::Type::Long, save.gameTime));
     }
-    root.put("edits", edits.toNbt(registry));
+    return root;
+}
 
-    const std::vector<unsigned char> bytes = gzipStored(serializeNbt(root, ""));
+// What saveToNbt() writes, back. (The edits of a version 1 save are read by the caller: they were inside this compound.)
+void loadSaveNbt(const NbtTag& root, WorldSave& loaded) {
+    if (const NbtTag* p = root.get("player"); p != nullptr && p->type == NbtTag::Type::Compound) {
+        loaded.hasPlayer = true;
+        SavedPlayer& s = loaded.player;
+        s.x = p->getDouble("x");
+        s.y = p->getDouble("y");
+        s.z = p->getDouble("z");
+        s.yaw = static_cast<float>(p->getDouble("yaw"));
+        s.pitch = static_cast<float>(p->getDouble("pitch"));
+        s.flying = p->getBool("flying");
+        s.health = static_cast<float>(p->getDouble("health", 20.0));
+        s.food = static_cast<int>(p->getInt("food", 20));
+        s.saturation = static_cast<float>(p->getDouble("saturation", 5.0));
+        s.level = static_cast<int>(p->getInt("level", 0));
+        s.progress = static_cast<float>(p->getDouble("progress", 0.0));
+        s.selectedSlot = static_cast<int>(p->getInt("selected", 0));
+        s.gameType = static_cast<int>(p->getInt("gameType", -1));
+        if (const NbtTag* inv = p->get("inventory"); inv != nullptr) {
+            for (const NbtTag& slot : inv->items) {
+                ItemStack stack = stackFromNbt(slot);
+                if (!stack.isEmpty()) s.inventory.emplace_back(static_cast<int>(slot.getInt("slot", 0)), std::move(stack));
+            }
+        }
+    }
+    if (const NbtTag* rules = root.get("gameRules"); rules != nullptr && rules->type == NbtTag::Type::Compound) {
+        for (const auto& [name, value] : rules->fields) loaded.gameRules[name] = value.text;
+    }
+    loaded.difficulty = static_cast<int>(root.getInt("difficulty", -1));
+    if (const NbtTag* stats = root.get("stats"); stats != nullptr && stats->type == NbtTag::Type::Compound) {
+        for (const auto& [name, value] : stats->fields) loaded.stats[name] = value.integer;
+    }
+    if (const NbtTag* done = root.get("advancements"); done != nullptr && done->type == NbtTag::Type::Compound) {
+        for (const auto& field : done->fields) loaded.advancements.push_back(field.first);
+    }
+    loaded.dayTime = root.getInt("dayTime", -1);
+    loaded.dimension = static_cast<int>(root.getInt("dimension", 0));
+    loaded.dragonState = static_cast<int>(root.getInt("dragonState", 0));
+    if (const NbtTag* mobs = root.get("mobs"); mobs != nullptr) loaded.mobs = *mobs;
+    loaded.gameTime = root.getInt("gameTime", 0);
+    if (const NbtTag* items = root.get("items"); items != nullptr) {
+        for (const NbtTag& t : items->items) {
+            ItemStack stack = stackFromNbt(t);
+            if (stack.isEmpty()) continue;
+            ItemEntity e;
+            e.stack = std::move(stack);
+            e.x = e.xo = t.getDouble("x");
+            e.y = e.yo = t.getDouble("y");
+            e.z = e.zo = t.getDouble("z");
+            e.vx = t.getDouble("vx");
+            e.vy = t.getDouble("vy");
+            e.vz = t.getDouble("vz");
+            e.age = static_cast<int>(t.getInt("age", 0));
+            e.pickupDelay = static_cast<int>(t.getInt("pickupDelay", 0));
+            e.bobOffset = static_cast<float>(t.getDouble("bob"));
+            loaded.items.push_back(std::move(e));
+        }
+    }
+    if (const NbtTag* boats = root.get("boats"); boats != nullptr && boats->type == NbtTag::Type::List) {
+        for (const NbtTag& t : boats->items) {
+            SavedBoat b;
+            b.type = t.getString("type");
+            if (b.type.empty()) continue;
+            b.x = t.getDouble("x");
+            b.y = t.getDouble("y");
+            b.z = t.getDouble("z");
+            b.yaw = static_cast<float>(t.getDouble("yaw"));
+            b.vx = t.getDouble("vx");
+            b.vy = t.getDouble("vy");
+            b.vz = t.getDouble("vz");
+            b.deltaRotation = static_cast<float>(t.getDouble("deltaRotation"));
+            loaded.boats.push_back(std::move(b));
+        }
+    }
+    if (const NbtTag* c = root.get("containers"); c != nullptr && c->type == NbtTag::Type::List) loaded.containers = *c;
+    if (const NbtTag* ender = root.get("enderChest"); ender != nullptr) {
+        for (const NbtTag& slot : ender->items) {
+            ItemStack stack = stackFromNbt(slot);
+            if (!stack.isEmpty()) loaded.enderChest.emplace_back(static_cast<int>(slot.getInt("slot", 0)), std::move(stack));
+        }
+    }
+}
+
+}  // namespace
+
+std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& save, WorldEdits& edits, const BlockRegistry& registry) {
+    const std::vector<unsigned char> bytes = wrap(kSaveMagic, serializeNbt(saveToNbt(save), ""));
+    // Keep the previous save as a spare, then put the new one in its place.
     std::error_code ec;
     std::filesystem::create_directories(file.parent_path(), ec);
-    const std::filesystem::path temp = file.parent_path() / (file.filename().string() + ".tmp");
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out) return "cannot write " + temp.string();
-        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        out.flush();
-        if (!out) return "cannot write " + temp.string();
-    }
-    // Keep the previous save as a spare, then put the new one in its place.
     if (std::filesystem::exists(file, ec)) {
         std::filesystem::copy_file(file, file.parent_path() / (file.filename().string() + "_old"), std::filesystem::copy_options::overwrite_existing, ec);
     }
-    std::filesystem::rename(temp, file, ec);
-    if (ec) return "cannot replace " + file.string() + ": " + ec.message();
-    return {};
+    const std::string error = writeFileAtomically(file, bytes);
+    if (!error.empty()) return error;
+    return edits.saveRegions(editsDirectory(file), registry);
 }
 
 bool readWorldSave(const std::filesystem::path& file, WorldSave& save, WorldEdits& edits, const BlockRegistry& registry, std::string& error) {
     error.clear();
-    const auto tryFile = [&](const std::filesystem::path& path, bool& existed) -> bool {
+    enum class Kind { Missing, Damaged, Legacy, Current };
+    const auto readAt = [&](const std::filesystem::path& path, bool& existed, WorldSave& loaded, bool& legacy) -> Kind {
+        existed = false;
         std::vector<unsigned char> bytes;
-        existed = readFile(path, bytes);
-        if (!existed) return false;
+        if (!readFile(path, bytes)) return Kind::Missing;
+        existed = true;
+        if (bytes.size() >= kSaveMagic.size() && std::equal(kSaveMagic.begin(), kSaveMagic.end(), bytes.begin())) {
+            std::vector<unsigned char> raw;
+            if (!unwrap(bytes, kSaveMagic, raw)) return Kind::Damaged;
+            const auto root = parseNbt(raw);
+            if (!root || root->type != NbtTag::Type::Compound) return Kind::Damaged;
+            if (root->getInt("version", 0) > WorldSave::kVersion) return Kind::Damaged;  // made by a newer Falcon
+            loadSaveNbt(*root, loaded);
+            legacy = false;
+            return Kind::Current;
+        }
+        // The form before the region files: gzip-wrapped NBT with the edits inside it.
         const auto root = parseNbt(bytes);
-        if (!root || root->type != NbtTag::Type::Compound) return false;
-        if (root->getInt("version", 0) > WorldSave::kVersion) return false;  // made by a newer Falcon
-        WorldSave loaded;
-        if (const NbtTag* p = root->get("player"); p != nullptr && p->type == NbtTag::Type::Compound) {
-            loaded.hasPlayer = true;
-            SavedPlayer& s = loaded.player;
-            s.x = p->getDouble("x");
-            s.y = p->getDouble("y");
-            s.z = p->getDouble("z");
-            s.yaw = static_cast<float>(p->getDouble("yaw"));
-            s.pitch = static_cast<float>(p->getDouble("pitch"));
-            s.flying = p->getBool("flying");
-            s.health = static_cast<float>(p->getDouble("health", 20.0));
-            s.food = static_cast<int>(p->getInt("food", 20));
-            s.saturation = static_cast<float>(p->getDouble("saturation", 5.0));
-            s.level = static_cast<int>(p->getInt("level", 0));
-            s.progress = static_cast<float>(p->getDouble("progress", 0.0));
-            s.selectedSlot = static_cast<int>(p->getInt("selected", 0));
-            s.gameType = static_cast<int>(p->getInt("gameType", -1));
-            if (const NbtTag* inv = p->get("inventory"); inv != nullptr) {
-                for (const NbtTag& slot : inv->items) {
-                    ItemStack stack = stackFromNbt(slot);
-                    if (!stack.isEmpty()) s.inventory.emplace_back(static_cast<int>(slot.getInt("slot", 0)), std::move(stack));
-                }
-            }
-        }
-        if (const NbtTag* rules = root->get("gameRules"); rules != nullptr && rules->type == NbtTag::Type::Compound) {
-            for (const auto& [name, value] : rules->fields) loaded.gameRules[name] = value.text;
-        }
-        loaded.difficulty = static_cast<int>(root->getInt("difficulty", -1));
-        if (const NbtTag* stats = root->get("stats"); stats != nullptr && stats->type == NbtTag::Type::Compound) {
-            for (const auto& [name, value] : stats->fields) loaded.stats[name] = value.integer;
-        }
-        if (const NbtTag* done = root->get("advancements"); done != nullptr && done->type == NbtTag::Type::Compound) {
-            for (const auto& field : done->fields) loaded.advancements.push_back(field.first);
-        }
-        loaded.dayTime = root->getInt("dayTime", -1);
-        loaded.dimension = static_cast<int>(root->getInt("dimension", 0));
-        loaded.dragonState = static_cast<int>(root->getInt("dragonState", 0));
-        if (const NbtTag* mobs = root->get("mobs"); mobs != nullptr) loaded.mobs = *mobs;
-        loaded.gameTime = root->getInt("gameTime", 0);
-        if (const NbtTag* items = root->get("items"); items != nullptr) {
-            for (const NbtTag& t : items->items) {
-                ItemStack stack = stackFromNbt(t);
-                if (stack.isEmpty()) continue;
-                ItemEntity e;
-                e.stack = std::move(stack);
-                e.x = e.xo = t.getDouble("x");
-                e.y = e.yo = t.getDouble("y");
-                e.z = e.zo = t.getDouble("z");
-                e.vx = t.getDouble("vx");
-                e.vy = t.getDouble("vy");
-                e.vz = t.getDouble("vz");
-                e.age = static_cast<int>(t.getInt("age", 0));
-                e.pickupDelay = static_cast<int>(t.getInt("pickupDelay", 0));
-                e.bobOffset = static_cast<float>(t.getDouble("bob"));
-                loaded.items.push_back(std::move(e));
-            }
-        }
-        if (const NbtTag* boats = root->get("boats"); boats != nullptr && boats->type == NbtTag::Type::List) {
-            for (const NbtTag& t : boats->items) {
-                SavedBoat b;
-                b.type = t.getString("type");
-                if (b.type.empty()) continue;
-                b.x = t.getDouble("x");
-                b.y = t.getDouble("y");
-                b.z = t.getDouble("z");
-                b.yaw = static_cast<float>(t.getDouble("yaw"));
-                b.vx = t.getDouble("vx");
-                b.vy = t.getDouble("vy");
-                b.vz = t.getDouble("vz");
-                b.deltaRotation = static_cast<float>(t.getDouble("deltaRotation"));
-                loaded.boats.push_back(std::move(b));
-            }
-        }
-        if (const NbtTag* c = root->get("containers"); c != nullptr && c->type == NbtTag::Type::List) loaded.containers = *c;
-        if (const NbtTag* ender = root->get("enderChest"); ender != nullptr) {
-            for (const NbtTag& slot : ender->items) {
-                ItemStack stack = stackFromNbt(slot);
-                if (!stack.isEmpty()) loaded.enderChest.emplace_back(static_cast<int>(slot.getInt("slot", 0)), std::move(stack));
-            }
-        }
+        if (!root || root->type != NbtTag::Type::Compound) return Kind::Damaged;
+        if (root->getInt("version", 0) > WorldSave::kVersion) return Kind::Damaged;
+        loadSaveNbt(*root, loaded);
         if (const NbtTag* e = root->get("edits"); e != nullptr) {
-            if (!edits.fromNbt(*e, registry)) return false;
+            if (!edits.fromNbt(*e, registry)) return Kind::Damaged;
+        }
+        legacy = true;
+        return Kind::Legacy;
+    };
+    const auto finish = [&](WorldSave&& loaded, bool legacy, bool fromPrimary) {
+        if (legacy) {
+            if (fromPrimary) {
+                // Ported at once, so a world in the old form is only read that way once. (The old file is kept as falcon_save.dat_old.)
+                const std::string ported = writeWorldSave(file, loaded, edits, registry);
+                if (ported.empty()) {
+                    falcon::log::line("ported the world save to the region format\n");
+                } else {
+                    falcon::log::line("could not port the world save: %s\n", ported.c_str());
+                }
+            } else {
+                falcon::log::line("the save was recovered from its spare; it will be saved in the new format next time\n");
+            }
+        } else {
+            std::string note;
+            if (!edits.loadRegions(editsDirectory(file), registry, note)) falcon::log::line("%s\n", note.c_str());
         }
         save = std::move(loaded);
         return true;
     };
-    bool existed = false, spareExisted = false;
-    if (tryFile(file, existed)) return true;
-    if (tryFile(file.parent_path() / (file.filename().string() + "_old"), spareExisted)) return true;  // (also what a crash between the copy and the rename leaves)
+    WorldSave loaded;
+    bool legacy = false, existed = false;
+    Kind kind = readAt(file, existed, loaded, legacy);
+    if (kind == Kind::Current || kind == Kind::Legacy) return finish(std::move(loaded), kind == Kind::Legacy, true);
+    WorldSave spare;
+    bool spareLegacy = false, spareExisted = false;
+    kind = readAt(file.parent_path() / (file.filename().string() + "_old"), spareExisted, spare, spareLegacy);
+    if (kind == Kind::Current || kind == Kind::Legacy) return finish(std::move(spare), kind == Kind::Legacy, false);
     if (!existed && !spareExisted) return false;  // no save yet
     error = "the save " + file.string() + " is damaged";
     return false;

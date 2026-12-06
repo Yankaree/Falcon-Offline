@@ -11,8 +11,10 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -21,6 +23,10 @@ namespace falcon {
 // Every block of the world that is not what the generator makes: the player's changes, and where water has flowed. The terrain itself is not stored, only
 // this difference: a world is its seed plus its edits, and a chunk that is made again (after it was out of range for long, or after the game was
 // closed) gets its edits put back at once, from any thread.
+//
+// The edits live in region files beside the save (editsDirectory), 32 x 32 chunks each, and only the regions holding a chunk changed since the last save
+// are written: an autosave costs what the player did since the last one, not the age of the world. A save from before those files (version 1, which kept
+// every edit inside falcon_save.dat) is read by fromNbt and written again in the new form when the world is loaded.
 class WorldEdits {
 public:
     void set(int x, int y, int z, Block block);
@@ -31,15 +37,28 @@ public:
     // Changed since the last toNbt() or fromNbt().
     [[nodiscard]] bool changed() const;
 
-    // The edits as one compound: a palette of block names ("oak_log[axis=y]") and, per chunk, an int array of (position, palette index) pairs.
+    // The version 1 form: every edit in one compound, a palette of block names ("oak_log[axis=y]") and, per chunk, an int array of (position, palette
+    // index) pairs. Kept to read old saves (and to make one in a test); the game writes the region files now.
     [[nodiscard]] NbtTag toNbt(const BlockRegistry& registry);
-    // Replaces the edits with what `tag` holds; false if it is not what toNbt() writes (a block name this game does not know is skipped).
+    // Replaces the edits with what `tag` holds; false if it is not what toNbt() writes (a block name this game does not know is skipped). Every chunk
+    // is then marked as needing a save, so a world ported from version 1 gets its region files written at once.
     bool fromNbt(const NbtTag& tag, const BlockRegistry& registry);
 
+    // Writes the region files of the regions that hold a chunk changed since the last save (or load); "" or what went wrong. Everything else is left
+    // on disk as it is, so writing a world costs what changed, not what the world holds.
+    [[nodiscard]] std::string saveRegions(const std::filesystem::path& directory, const BlockRegistry& registry);
+    // Replaces the edits with the region files of `directory` (none: there are no edits). A file that cannot be read is logged and skipped.
+    bool loadRegions(const std::filesystem::path& directory, const BlockRegistry& registry, std::string& error);
+
 private:
+    // Reads one region file into chunks_ (the mutex is held).
+    bool loadRegionFile(const std::filesystem::path& file, const BlockRegistry& registry);
+
     mutable std::mutex mutex_;
     // chunk -> (local position: x | z << 4 | (y - kMinY) << 8) -> the block's state
     std::unordered_map<ChunkPos, std::unordered_map<std::uint32_t, std::uint16_t>, ChunkPosHash> chunks_;
+    // The chunks changed since they were last written to a region file (and all of them after a load from version 1).
+    std::unordered_set<ChunkPos, ChunkPosHash> dirty_;
     bool changed_ = false;
 };
 
@@ -67,9 +86,10 @@ struct SavedBoat {
     float deltaRotation = 0.0f;
 };
 
-// One world's own save, <world folder>/falcon_save.dat: the player and the items lying about (as gzip NBT), and the block edits.
+// One world's own save, <world folder>/falcon_save.dat: the player, the items lying about and the rest of it as NBT, and the block edits in the region
+// files of editsDirectory. Version 1 kept everything in this one file; such a save is ported to the new form as it is loaded.
 struct WorldSave {
-    static constexpr int kVersion = 1;
+    static constexpr int kVersion = 2;
     bool hasPlayer = false;
     SavedPlayer player;
     std::vector<ItemEntity> items;
@@ -91,11 +111,14 @@ struct WorldSave {
 [[nodiscard]] NbtTag stackToNbt(const ItemStack& stack);
 [[nodiscard]] ItemStack stackFromNbt(const NbtTag& tag);
 
-// Writes the save: the file is written whole beside the old one and then swapped in, the previous copy is kept as falcon_save.dat_old. Returns "" or
-// what went wrong.
+// Where the block edits of the save `file` are kept: <world folder>/edits, edits_nether or edits_end (one directory for each dimension's save).
+[[nodiscard]] std::filesystem::path editsDirectory(const std::filesystem::path& saveFile);
+
+// Writes the save: the file (the NBT part) is written whole beside the old one and then swapped in, the previous copy kept as falcon_save.dat_old, and
+// the region files of the changed chunks are written too. Returns "" or what went wrong.
 [[nodiscard]] std::string writeWorldSave(const std::filesystem::path& file, const WorldSave& save, WorldEdits& edits, const BlockRegistry& registry);
 // Reads it (falling back to the _old copy if the file is damaged). False, with `error` empty, when there is no save yet; false with a message when it
-// is unreadable.
+// is unreadable. A save of the older form (version 1) is ported to the new one here, as it is loaded.
 [[nodiscard]] bool readWorldSave(const std::filesystem::path& file, WorldSave& save, WorldEdits& edits, const BlockRegistry& registry, std::string& error);
 
 }  // namespace falcon

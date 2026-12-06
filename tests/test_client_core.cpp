@@ -543,6 +543,9 @@ void test_world_save() {
     CHECK(edits.size() == 3 && last.at(5, 70, 13) == dirt);
 
     // The whole file.
+    CHECK(falcon::editsDirectory(std::filesystem::path("saves/w") / "falcon_save.dat") == std::filesystem::path("saves/w") / "edits");
+    CHECK(falcon::editsDirectory(std::filesystem::path("saves/w") / "falcon_save_nether.dat") == std::filesystem::path("saves/w") / "edits_nether");
+    CHECK(falcon::editsDirectory(std::filesystem::path("saves/w") / "falcon_save_end.dat") == std::filesystem::path("saves/w") / "edits_end");
     falcon::WorldSave save;
     save.hasPlayer = true;
     save.player.x = 12.5;
@@ -579,6 +582,16 @@ void test_world_save() {
     CHECK(loaded.player.inventory[0].second.count == 42 && falcon::plainText(loaded.player.inventory[0].second.customName) == "Rocky");
     CHECK(loaded.items.size() == 1 && loaded.items[0].stack.count == 3 && loaded.items[0].age == 77 && loaded.items[0].pickupDelay == 9 && loaded.items[0].y == 64.0);
     CHECK(loadedEdits.size() == 3);
+    // The edits live in a region file for each 32 x 32 chunks, and saving again writes only the region of the chunk that changed.
+    const auto contents = [](const std::filesystem::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    CHECK(std::filesystem::exists(dir / "edits" / "r.0.-1.falcedit") && std::filesystem::exists(dir / "edits" / "r.0.0.falcedit"));
+    const std::string untouchedRegion = contents(dir / "edits" / "r.0.0.falcedit");
+    edits.set(6, 70, -3, dirt);  // (chunk 0, -1: the other region is not written again)
+    CHECK(falcon::writeWorldSave(file, save, edits, registry).empty());
+    CHECK(contents(dir / "edits" / "r.0.0.falcedit") == untouchedRegion);
     // A world that was never saved says nothing; a damaged file falls back on the spare, and with no spare says so.
     falcon::WorldSave none;
     falcon::WorldEdits noneEdits;
@@ -591,6 +604,39 @@ void test_world_save() {
     CHECK(falcon::readWorldSave(file, fromSpare, noneEdits, registry, error) && fromSpare.hasPlayer);
     std::filesystem::remove(dir / "falcon_save.dat_old");
     CHECK(!falcon::readWorldSave(file, none, noneEdits, registry, error) && !error.empty());
+
+    // A save from before the region files (version 1: every edit inside falcon_save.dat) still loads, and is ported to the new format as it is loaded.
+    const std::filesystem::path oldDir = dir / "legacy";
+    const std::filesystem::path oldFile = oldDir / "falcon_save.dat";
+    std::filesystem::create_directories(oldDir);
+    falcon::WorldEdits legacyEdits;
+    legacyEdits.set(5, 70, -3, stone);
+    legacyEdits.set(9, 70, 9, dirt);
+    {
+        falcon::NbtTag root = falcon::NbtTag::compound();
+        root.put("version", falcon::NbtTag::ofInteger(falcon::NbtTag::Type::Int, 1));
+        root.put("edits", legacyEdits.toNbt(registry));
+        const std::vector<unsigned char> bytes = falcon::gzipStored(falcon::serializeNbt(root, ""));
+        std::ofstream out(oldFile, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    falcon::WorldSave ported;
+    falcon::WorldEdits portedEdits;
+    CHECK(falcon::readWorldSave(oldFile, ported, portedEdits, registry, error) && error.empty());
+    CHECK(portedEdits.size() == 2 && portedEdits.chunkCount() == 2);
+    falcon::Chunk portedChunk;
+    portedEdits.applyTo({0, 0}, portedChunk);
+    CHECK(portedChunk.at(9, 70, 9) == dirt);
+    {
+        std::ifstream in(oldFile, std::ios::binary);
+        char head[8] = {};
+        in.read(head, 8);
+        CHECK(std::string(head, 8) == "FALCONS2");  // (it was written again in the new format)
+    }
+    CHECK(std::filesystem::is_directory(oldDir / "edits"));
+    falcon::WorldSave reread;
+    falcon::WorldEdits rereadEdits;
+    CHECK(falcon::readWorldSave(oldFile, reread, rereadEdits, registry, error) && rereadEdits.size() == 2);
     std::filesystem::remove_all(dir);
 }
 
