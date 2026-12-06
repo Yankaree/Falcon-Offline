@@ -142,6 +142,39 @@ void copyPose(EntityPart& dst, EntityPart& whole) {
     }
 }
 
+// A 3 x 3 rotation, row by row. EndCrystalModel turns its glass with quaternions (Axis.rotationDegrees and Quaternionf.rotateAxis), which are not the
+// Euler angles a model part holds: these two compose them, and decompose the result into the Rz * Ry * Rx that partTransform() builds.
+using Mat3 = std::array<double, 9>;
+
+Mat3 multiply(const Mat3& a, const Mat3& b) {
+    Mat3 out{};
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            out[static_cast<std::size_t>(r * 3 + c)] = a[static_cast<std::size_t>(r * 3 + 0)] * b[static_cast<std::size_t>(0 + c)] + a[static_cast<std::size_t>(r * 3 + 1)] * b[static_cast<std::size_t>(3 + c)] +
+                                                       a[static_cast<std::size_t>(r * 3 + 2)] * b[static_cast<std::size_t>(6 + c)];
+        }
+    }
+    return out;
+}
+
+Mat3 rotationAboutY(double radians) {
+    const double c = std::cos(radians), s = std::sin(radians);
+    return {c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c};
+}
+
+// Quaternionf.rotationAxis / Axis.rotateAxis: Rodrigues' formula about a unit axis.
+Mat3 rotationAbout(std::array<double, 3> axis, double radians) {
+    const double c = std::cos(radians), s = std::sin(radians), t = 1.0 - c;
+    const double x = axis[0], y = axis[1], z = axis[2];
+    return {t * x * x + c, t * x * y - s * z, t * x * z + s * y, t * x * y + s * z, t * y * y + c, t * y * z - s * x, t * x * z - s * y, t * y * z + s * x, t * z * z + c};
+}
+
+void setEuler(EntityPart& part, const Mat3& m) {
+    part.rotation[0] = static_cast<float>(std::asin(std::clamp(-m[6], -1.0, 1.0)));  // (x first, then y, then z: Quaternionf.rotationZYX)
+    part.rotation[1] = static_cast<float>(std::atan2(m[7], m[8]));
+    part.rotation[2] = static_cast<float>(std::atan2(m[3], m[0]));
+}
+
 }  // namespace
 
 bool MobRenderer::supports(const std::string& type) { return specOf(type) != nullptr; }
@@ -271,14 +304,20 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
             if (EntityPart* part = model.find(("tail" + std::to_string(i)).c_str())) part->rotation[1] = std::sin(f * 0.5f - static_cast<float>(i) * 0.4f) * 0.08f;
         }
     }
-    if (loaded.kind == 'C') {  // EndCrystalRenderer: the glass cubes turn and bob over the base
-        const float t = static_cast<float>(pose.ageTicks);
-        if (EntityPart* part = model.find("outer_glass")) {
-            part->rotation[1] = t * 3.0f * kDegrees;
-            part->offset[1] = 24.0f + std::sin(t * 0.2f) * 2.0f;
+    if (loaded.kind == 'C') {  // EndCrystalModel.setupAnim: the base keeps its place; the glasses turn about Y, and about the diagonal (a third of a turn), and the outer one bobs on the base
+        const double age = pose.ageTicks;
+        const double f = age * 3.0;                                                              // (the game's f: ageInTicks * 3, degrees)
+        const double g = std::sin(age * 0.2) / 2.0 + 0.5;                                        // EndCrystalRenderer.getY
+        const double bob = (0.4 * (g * g + g) - 1.4) * 16.0 * 0.5;                               // (it is in blocks; the model is in sixteenths)
+        const double s45 = std::sin(kPi / 4.0);
+        const Mat3 tilt = rotationAbout({s45, 0.0, s45}, static_cast<double>(kPi) / 3.0);        // Quaternionf.rotateAxis(kPi/3, SIN_45, 0, SIN_45)
+        const Mat3 spin = rotationAboutY(f * static_cast<double>(kDegrees));
+        if (EntityPart* part = model.find("outer_glass")) {  // Axis.YP.rotationDegrees(f).rotateAxis(...): turned about Y, then about the diagonal
+            part->offset[1] = 24.0f + static_cast<float>(bob);
+            setEuler(*part, multiply(spin, tilt));
         }
-        if (EntityPart* part = model.find("inner_glass")) part->rotation = {0.6f * std::sin(t * 0.1f), t * 3.0f * kDegrees, 0.6f * std::cos(t * 0.1f)};
-        if (EntityPart* part = model.find("cube")) part->rotation = {0.6f * std::cos(t * 0.1f), t * 3.0f * kDegrees, 0.6f * std::sin(t * 0.1f)};
+        if (EntityPart* part = model.find("inner_glass")) setEuler(*part, multiply(tilt, spin));
+        if (EntityPart* part = model.find("cube")) setEuler(*part, multiply(tilt, spin));
     }
     if (loaded.kind == 'B') {  // BoatModel.setupAnim (animatePaddle): each oar is turned by how far it has rowed (the right one keeps its own quarter turn round)
         const auto paddle = [&model](const char* name, float rowing, bool right) {
@@ -338,6 +377,8 @@ void MobRenderer::render(const Matrix4f& viewProj, const std::array<double, 3>& 
         entity = mul(translation({0.0, 0.375, 0.0}), entity);
     } else if (loaded.kind == 'A') {  // ArrowRenderer: turned about Y (the yaw less a quarter turn) and tilted about Z (the pitch, up being positive): its length is along its flight
         entity = mul(rotY((static_cast<double>(pose.bodyYaw) - 90.0) * static_cast<double>(kDegrees)), rotZ(static_cast<double>(pose.headPitch) * static_cast<double>(kDegrees)));
+    } else if (loaded.kind == 'C') {  // EndCrystalRenderer.submit: the model twice its size, half a block down (not a living entity's mirrored, dropped space)
+        entity = mul(scaling({2.0, 2.0, 2.0}), translation({0.0, -0.5, 0.0}));
     } else {  // LivingEntityRenderer: turned about Y, the model's y-down mirrored space flipped, dropped by 1.501 (and the size of the type)
         double sx = 1.0, sy = 1.0;
         if (pose.swell > 0.0f) {  // CreeperRenderer.scale: it swells and shivers
