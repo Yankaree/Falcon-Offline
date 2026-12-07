@@ -167,6 +167,9 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
         localSkins_->requestProfile(services.playerUuid);
     }
     models_.setBiomes(overworld_ ? &overworld_->biomes() : nullptr);  // grass, leaves and water follow the biomes
+    // The attributes the effects work their modifiers out from: what the player has before any effect is on them.
+    baseMovementSpeed_ = player_.attributes.movementSpeed;
+    baseJumpStrength_ = player_.attributes.jumpStrength;
     inventory_.infiniteMaterials = info.gameType == 1;
     MenuPlayer menuPlayer;
     menuPlayer.inventory = &inventory_;
@@ -349,6 +352,7 @@ void GameSession::loadSave() {
             if (slot >= 0 && slot < Inventory::kSize) inventory_.item(slot) = stack;
         }
         inventory_.setSelected(p.selectedSlot);
+        for (const SavedEffect& e : p.effects) addEffect(e.id, e.duration, e.amplifier, e.showIcon, e.ambient);  // (the effects that were running come back)
     }
     for (const ItemEntity& e : saved.items) itemEntities_.items().push_back(e);
     loadBoats(saved.boats);
@@ -392,6 +396,7 @@ void GameSession::save() {
     for (int slot = 0; slot < Inventory::kSize; ++slot) {
         if (!inventory_.item(slot).isEmpty()) p.inventory.emplace_back(slot, inventory_.item(slot));
     }
+    for (const ActiveEffect& e : effects_) p.effects.push_back(SavedEffect{e.id, e.duration, e.amplifier, e.showIcon, e.ambient});
     stashDimension();  // (what is lying about and walking now goes into its dimension's own part)
     out.items = dims_[0].items;
     out.boats = dims_[0].boats;

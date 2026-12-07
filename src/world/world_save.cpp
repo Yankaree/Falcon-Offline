@@ -483,6 +483,17 @@ NbtTag saveToNbt(const WorldSave& save) {
             slots.push_back(std::move(s));
         }
         player.put("inventory", NbtTag::ofList(std::move(slots)));
+        std::vector<NbtTag> effects;
+        for (const SavedEffect& e : p.effects) {
+            NbtTag t = NbtTag::compound();
+            t.put("id", NbtTag::ofString(e.id));
+            t.put("duration", integer(e.duration));
+            t.put("amplifier", integer(e.amplifier));
+            t.put("showIcon", NbtTag::ofBool(e.showIcon));
+            t.put("ambient", NbtTag::ofBool(e.ambient));
+            effects.push_back(std::move(t));
+        }
+        player.put("effects", NbtTag::ofList(std::move(effects)));
         root.put("player", std::move(player));
     }
     std::vector<NbtTag> items;
@@ -558,6 +569,18 @@ void loadSaveNbt(const NbtTag& root, WorldSave& loaded) {
             for (const NbtTag& slot : inv->items) {
                 ItemStack stack = stackFromNbt(slot);
                 if (!stack.isEmpty()) s.inventory.emplace_back(static_cast<int>(slot.getInt("slot", 0)), std::move(stack));
+            }
+        }
+        if (const NbtTag* effects = p->get("effects"); effects != nullptr) {
+            for (const NbtTag& t : effects->items) {
+                SavedEffect e;
+                if (const NbtTag* id = t.get("id"); id != nullptr) e.id = id->text;
+                if (e.id.empty()) continue;
+                e.duration = static_cast<int>(t.getInt("duration", 0));
+                e.amplifier = static_cast<int>(t.getInt("amplifier", 0));
+                e.showIcon = t.getBool("showIcon", true);
+                e.ambient = t.getBool("ambient", false);
+                s.effects.push_back(std::move(e));
             }
         }
     }

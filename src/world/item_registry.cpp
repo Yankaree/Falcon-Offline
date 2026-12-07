@@ -83,7 +83,7 @@ private:
 // ---------------------------------------------------------------------------------------------------------------
 // The binary cache: the parsed items (without block links, which come from the block registry) in one small file.
 
-constexpr char kCacheMagic[4] = {'F', 'I', 'R', '3'};
+constexpr char kCacheMagic[4] = {'F', 'I', 'R', '4'};  // (the tables' format: a cache written by another version is rebuilt)
 
 struct Fingerprint {
     std::uint64_t size[2] = {};
@@ -181,6 +181,14 @@ public:
             putString(out, t.consumeSound);
             put(out, static_cast<std::uint8_t>(t.consumeParticles));
             putString(out, t.spawnEntity);
+            put(out, static_cast<std::uint16_t>(t.consumeEffects.size()));
+            for (const MobEffectSpec& e : t.consumeEffects) {
+                putString(out, e.id);
+                put(out, e.duration);
+                put(out, e.amplifier);
+                put(out, static_cast<std::uint8_t>(e.showIcon));
+                put(out, e.probability);
+            }
         }
         out.close();
         if (out) {
@@ -215,6 +223,17 @@ public:
                  get(in, armorSlot) && get(in, equipSlot) && get(in, t.fuelBurnTicks);
             std::uint8_t consumable = 0, consumeParticles = 0;
             ok = ok && get(in, consumable) && get(in, t.consumeSeconds) && getString(in, t.consumeAnimation) && getString(in, t.consumeSound) && get(in, consumeParticles) && getString(in, t.spawnEntity);
+            std::uint16_t effectCount = 0;
+            ok = ok && get(in, effectCount);
+            if (!ok || effectCount > 64) return false;
+            for (std::uint16_t k = 0; k < effectCount; ++k) {
+                MobEffectSpec e;
+                std::uint8_t showIcon = 0;
+                ok = getString(in, e.id) && get(in, e.duration) && get(in, e.amplifier) && get(in, showIcon) && get(in, e.probability);
+                if (!ok) return false;
+                e.showIcon = showIcon != 0;
+                t.consumeEffects.push_back(std::move(e));
+            }
             if (!ok) return false;
             t.consumable = consumable != 0;
             t.consumeParticles = consumeParticles != 0;
@@ -361,6 +380,26 @@ std::shared_ptr<const ItemRegistry> ItemRegistry::loadFromGameData(const fs::pat
                     t.consumeAnimation = cons->value("animation", std::string("eat"));
                     if (const auto sound = cons->find("sound"); sound != cons->end() && sound->is_string()) t.consumeSound = std::string(stripNamespace(sound->get<std::string>()));
                     t.consumeParticles = cons->value("has_consume_particles", true);
+                    // on_consume_effects: what eating or drinking does beside filling the player up. Only "apply_effects" is read (the others clear effects or
+                    // teleport, which no food in the game does); each entry is a list of effects with how long, how strong and whether they are shown.
+                    if (const auto on = cons->find("on_consume_effects"); on != cons->end() && on->is_array()) {
+                        for (const json& effect : *on) {
+                            if (!effect.is_object() || std::string(stripNamespace(effect.value("type", std::string()))) != "apply_effects") continue;
+                            const float chance = effect.value("probability", 1.0f);
+                            const auto list = effect.find("effects");
+                            if (list == effect.end() || !list->is_array()) continue;
+                            for (const json& e : *list) {
+                                MobEffectSpec spec;
+                                spec.id = std::string(stripNamespace(e.value("id", std::string())));
+                                if (spec.id.empty()) continue;
+                                spec.duration = e.value("duration", 0);
+                                spec.amplifier = e.value("amplifier", 0);
+                                spec.showIcon = e.value("show_icon", true);
+                                spec.probability = chance;
+                                t.consumeEffects.push_back(std::move(spec));
+                            }
+                        }
+                    }
                 }
                 if (const auto r = c.find("minecraft:use_remainder"); r != c.end() && r->is_object()) {
                     t.useRemainder = std::string(stripNamespace(r->value("id", std::string())));

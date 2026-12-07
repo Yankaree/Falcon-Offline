@@ -62,6 +62,15 @@ private:
     bool changed_ = false;
 };
 
+// A status effect on the player as it is saved: the game's id without its namespace, the ticks it had left, its level and the HUD's two flags.
+struct SavedEffect {
+    std::string id;
+    int duration = 0;
+    int amplifier = 0;
+    bool showIcon = true;
+    bool ambient = false;
+};
+
 // What of the player is kept.
 struct SavedPlayer {
     double x = 0.0, y = 0.0, z = 0.0;
@@ -75,6 +84,7 @@ struct SavedPlayer {
     int selectedSlot = 0;
     int gameType = -1;  // -1: not stored
     std::vector<std::pair<int, ItemStack>> inventory;  // (slot, stack) of the non-empty slots
+    std::vector<SavedEffect> effects;                 // the effects that were running (a save from before effects has none)
 };
 
 // A boat that was put down in a dimension: what it is (its item/entity name, "oak_boat"), where, which way it points and how it was moving.

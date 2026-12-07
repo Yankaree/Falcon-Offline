@@ -496,6 +496,7 @@ void GameSession::renderHud(GuiGraphics& g, int guiWidth, int guiHeight, bool ch
         }
         if (info_.gameType != 3) drawHotbar(g, guiWidth, guiHeight);  // (a spectator has no hotbar: no inventory)
         if (survivalBars()) drawSurvivalBars(g, guiWidth, guiHeight);
+        drawEffectIcons(g, guiWidth);
         drawNameTags(g, guiWidth, guiHeight, camera());
         renderModHud(g, guiWidth, guiHeight);
     }
@@ -646,10 +647,8 @@ void GameSession::drawHotbar(GuiGraphics& g, int guiWidth, int guiHeight) {
 
 // Hud.extractPlayerHealth (hearts and food, 9x9 sprites) and ExperienceBar (the 182x5 strip, the level in green with a black outline above it).
 void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) {
-    const SurvivalLayout l = computeSurvivalLayout(guiWidth, guiHeight, vitals_.maxHealth);
     const long long tick = static_cast<long long>(playerAgeTicks_);
     const bool hardcore = info_.hardcore;
-    const int maxHearts = static_cast<int>(std::ceil(vitals_.maxHealth / 2.0f));
     // The hearts blink after a hit or a heal, and the hearts just lost stay white for a moment (the game's own bookkeeping in extractPlayerHealth).
     const int health = static_cast<int>(std::ceil(vitals_.health));
     const bool blink = healthBlinkTime_ > tick && ((healthBlinkTime_ - tick) / 3) % 2 == 1;
@@ -666,12 +665,22 @@ void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) 
         lastHealthMillis_ = now;
     }
     lastHealthShown_ = health;
+    // The absorption the player is carrying (a golden apple's shield) is drawn as its own hearts after the health ones: Hud.extractHearts counts the
+    // health up to the larger of the attribute and what is shown, adds ceil(absorption / 2) hearts onto the end and fills those from the absorption left.
+    const float absorption = absorption_;
+    const int absorptionPoints = static_cast<int>(std::ceil(absorption));
+    const float maxHealthF = std::max(vitals_.maxHealth, static_cast<float>(std::max(displayHealth_, health)));
+    const int rows = static_cast<int>(std::ceil((maxHealthF + static_cast<float>(absorptionPoints)) / 2.0f / 10.0f));
+    const SurvivalLayout l = computeSurvivalLayoutRows(guiWidth, guiHeight, rows);
+    const int maxHearts = static_cast<int>(std::ceil(maxHealthF / 2.0f));
+    const int absorptionHearts = static_cast<int>(std::ceil(absorption / 2.0f));
+    // Regeneration makes the heart that is being refilled jump up two pixels (Hud.extractPlayerHealth's `k`).
+    const int regenerating = hasEffect("regeneration") ? static_cast<int>(tick % static_cast<long long>(std::ceil(maxHealthF + 5.0f))) : -1;
     const auto heartSprite = [hardcore](const char* kind, bool blinking) {
         return std::string("hud/heart/") + (hardcore ? "hardcore_" : "") + kind + (blinking ? "_blinking" : "");
     };
     // The armor bar above the hearts: ten icons, each two points, only while something is worn.
     if (const int armor = static_cast<int>(armorPoints()); armor > 0) {
-        const int rows = static_cast<int>(std::ceil(vitals_.maxHealth / 2.0f / 10.0f));
         const int armorY = l.rowY - (rows - 1) * l.rowHeight - 10;
         for (int i = 0; i < 10; ++i) {
             const int x = l.left + i * 8;
@@ -679,14 +688,19 @@ void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) 
             g.blitSprite(k < armor ? "hud/armor_full" : k == armor ? "hud/armor_half" : "hud/armor_empty", x, armorY, 9, 9);
         }
     }
-    for (int heart = maxHearts - 1; heart >= 0; --heart) {
+    for (int heart = maxHearts + absorptionHearts - 1; heart >= 0; --heart) {
         int y = l.heartY(heart);
-        if (heartsShake(vitals_.health)) y += tickJitter(tick, heart, 2);
+        if (health + absorptionPoints <= 4) y += tickJitter(tick, heart, 2);
+        if (heart < maxHearts && heart == regenerating) y -= 2;
         const int x = l.heartX(heart);
         g.blitSprite(std::string("hud/heart/container") + (hardcore ? "_hardcore" : "") + (blink ? "_blinking" : ""), x, y, 9, 9);
-        if (blink && displayHealth_ > heart * 2) g.blitSprite(heartSprite(heart * 2 + 1 == displayHealth_ ? "half" : "full", true), x, y, 9, 9);
-        const BarFill fill = heartFill(heart, vitals_.health);
-        if (fill != BarFill::Empty) g.blitSprite(heartSprite(fill == BarFill::Full ? "full" : "half", false), x, y, 9, 9);
+        const int points = heart * 2;  // the health this heart starts at, so the last heart of the bar covers points+1
+        if (heart >= maxHearts) {
+            const int absorbed = points - maxHearts * 2;  // the absorption this heart covers, out of all of it
+            if (absorbed < absorptionPoints) g.blitSprite(heartSprite(absorbed + 1 == absorptionPoints ? "absorbing_half" : "absorbing_full", false), x, y, 9, 9);
+        }
+        if (blink && points < displayHealth_) g.blitSprite(heartSprite(points + 1 == displayHealth_ ? "half" : "full", true), x, y, 9, 9);
+        if (points < health) g.blitSprite(heartSprite(points + 1 == health ? "half" : "full", false), x, y, 9, 9);
     }
     for (int icon = 0; icon < 10; ++icon) {
         int y = l.rowY;
@@ -719,6 +733,56 @@ void GameSession::drawSurvivalBars(GuiGraphics& g, int guiWidth, int guiHeight) 
         const float y = static_cast<float>(l.levelBaselineY);
         for (const auto& [dx, dy] : {std::pair{1.0f, 0.0f}, std::pair{-1.0f, 0.0f}, std::pair{0.0f, 1.0f}, std::pair{0.0f, -1.0f}}) g.text(level, x + dx, y + dy, 0xFF000000u, false);
         g.text(level, x, y, 0xFF80FF20u, false);
+    }
+}
+
+// Hud.extractEffects: the effect icons in the top right corner, the beneficial ones in one column and everything else 26 lower in a second, 25 apart across and
+// each a 24x24 background (ambient effects, which a beacon gives, get the one with the blue edge) with the effect's own 18x18 picture inside. An effect that is
+// nearly over blinks, the way the game draws it out of its own ticks left.
+void GameSession::drawEffectIcons(GuiGraphics& g, int guiWidth) {
+    if (effects_.empty()) return;
+    std::vector<const ActiveEffect*> shown;
+    for (const ActiveEffect& e : effects_) {
+        if (e.showIcon) shown.push_back(&e);
+    }
+    // MobEffectInstance.compareTo (reversed, as Hud.extractEffects sorts): an ambient effect after the others, else the one that lasts longest first; the game breaks
+    // the tie with the effect's colour, which is not carried here, so the id does.
+    std::sort(shown.begin(), shown.end(), [](const ActiveEffect* a, const ActiveEffect* b) {
+        if (a->ambient != b->ambient) return a->ambient;
+        if (a->duration != b->duration) return a->duration > b->duration;
+        return a->id > b->id;
+    });
+    int beneficial = 0, harmful = 0;
+    for (const ActiveEffect* e : shown) {
+        int x = guiWidth;
+        int y = 1;
+        if (isBeneficialEffect(e->id)) {
+            x -= 25 * ++beneficial;
+        } else {
+            x -= 25 * ++harmful;
+            y += 26;
+        }
+        float alpha = 1.0f;
+        if (e->ambient) {
+            g.blitSprite("hud/effect_background_ambient", x, y, 24, 24);
+        } else {
+            g.blitSprite("hud/effect_background", x, y, 24, 24);
+            if (e->duration < 200) {  // MobEffectInstance.endsWithin(200): the blink that says it is running out
+                const int duration = e->duration;
+                const int pulses = 10 - duration / 20;
+                alpha = std::clamp(static_cast<float>(duration) / 10.0f / 5.0f * 0.5f, 0.0f, 0.5f) +
+                        std::clamp(std::cos(static_cast<float>(duration) * 3.1415927f / 5.0f) * static_cast<float>(pulses) / 10.0f * 0.25f, 0.0f, 0.25f);
+                alpha = std::clamp(alpha, 0.0f, 1.0f);
+            }
+        }
+        const auto tint = (static_cast<std::uint32_t>(std::lround(alpha * 255.0f)) << 24) | 0xFFFFFFu;
+        // The effect's own picture is a plain texture (textures/mob_effect/<id>.png: the game's own MobEffectTextureManager, not the GUI sprites), and an effect a
+        // mod added may have no picture at all: that one is simply left out.
+        try {
+            const Texture2D& icon = g.textures().get("mob_effect/" + e->id + ".png");
+            g.blit(icon, x + 3, y + 3, 0.0f, 0.0f, 18, 18, icon.width(), icon.height(), tint);
+        } catch (const std::exception&) {
+        }
     }
 }
 

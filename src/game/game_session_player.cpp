@@ -148,6 +148,7 @@ void GameSession::tickPlayer(double seconds, bool steering) {
         tickHealth();
         tickAir();
         tickBurning();
+        tickEffects();
         if (ready_ && !remote_) itemEntities_.tick(renderer_.level(), [this](int cx, int cz) { return renderer_.isChunkRendered(cx, cz); });  // (on a server the items are the server's: pumpRemote puts them there)
         if (ready_ && !remote_) tickTime();
         if (ready_ && !remote_) tickMobs();
@@ -376,6 +377,11 @@ float GameSession::armorToughness() {
 
 bool GameSession::hurt(float amount, bool bypassCooldown, bool bypassArmor) {
     if (!survivalBars() || dead_ || amount <= 0.0f) return false;  // creative and spectator players cannot be hurt
+    if (const int resistance = effectAmplifier("resistance"); resistance >= 0) {
+        // ResistanceMobEffect: the hit is cut by a fifth a level (level IV takes everything).
+        amount *= std::max(0.0f, 1.0f - 0.2f * static_cast<float>(std::min(resistance, 4) + 1));
+        if (amount <= 0.0f) return false;
+    }
     if (!bypassArmor) {  // CombatRules.getDamageAfterAbsorb: armor takes up to four fifths of a hit (more of a small one), toughness helps against big ones
         const float armor = armorPoints();
         if (armor > 0.0f) {
@@ -398,6 +404,13 @@ bool GameSession::hurt(float amount, bool bypassCooldown, bool bypassArmor) {
     }
     stats_["custom/damage_taken"] += static_cast<std::int64_t>(std::lround(applied * 10.0f));
     if (!bypassArmor && !bypassCooldown) causeExhaustion(0.1f);  // (the generic damage type's exhaustion: falls, the void and starving have none)
+    // LivingEntity.actuallyHurt: the yellow hearts an absorption effect gave are spent before the player's own health, and the damage that outlives them goes on.
+    if (absorption_ > 0.0f) {
+        const float absorbed = std::min(absorption_, applied);
+        absorption_ -= absorbed;
+        applied -= absorbed;
+        if (applied <= 0.0f) return true;
+    }
     vitals_.health = std::max(0.0f, vitals_.health - applied);
     if (vitals_.health <= 0.0f) die();
     return true;
@@ -507,7 +520,8 @@ void GameSession::respawn() {
 void GameSession::tickAir() {
     constexpr int kMaxAir = 300;
     if (remote_ || dead_) return;
-    if (player_.isUnderWater() && survivalBars()) {
+    // WaterBreathingMobEffect (and a conduit's power) keeps the breath from running out; the air still comes back out of the water.
+    if (player_.isUnderWater() && survivalBars() && !hasEffect("water_breathing") && !hasEffect("conduit_power")) {
         if (--airSupply_ <= -20) {
             airSupply_ = 0;
             hurt(2.0f, false, true);  // (drowning ignores armor)
@@ -584,7 +598,7 @@ void GameSession::tickBurning() {
             }
         }
     }
-    const bool fireDamage = gameRuleOn("fire_damage");
+    const bool fireDamage = gameRuleOn("fire_damage") && !hasEffect("fire_resistance");  // (FireResistanceMobEffect: fire and lava do not touch the player at all)
     if (player_.isInLava()) {
         burnTicks_ = 300;
         if (fireDamage) hurt(4.0f);

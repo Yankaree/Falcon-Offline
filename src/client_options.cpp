@@ -68,7 +68,7 @@ static std::string nextValue(int& i, int argc, const char* const* argv) {
 std::string usageText() {
     return "Usage: Falcon [options]\n"
            "  --assets <dir>          Unpacked game assets (the folder that contains 'minecraft/').\n"
-           "                          Default: $FALCON_ASSETS_DIR, then the newest horizon-launcher 26.3 assets (development).\n"
+           "                          Default: $FALCON_ASSETS_DIR, then the newest 26.3 assets another launcher has unpacked (development).\n"
            "  --size <W>x<H>          Initial window size (default 854x480)\n"
            "  --capture <file.png>    Save one frame as a PNG and exit\n"
            "  --capture-after <s>     Seconds to run before capturing (default 4)\n"
@@ -112,6 +112,7 @@ std::string usageText() {
            "  --connect <host[:port]> join a server (one that does not check accounts) at start-up; --username <name> says who as\n"
            "  --drop-from <blocks>    Lift the player that far once the world is ready and let them fall (to test fall damage)\n"
            "  --vitals <h>,<f>,<l>,<p>  What the survival bars show: health (20 = full), food (20), level, progress 0..1 (for screenshots)\n"
+           "  --effect <id>[,<s>[,<level>]]  Put a status effect on the player at start-up (regeneration, speed ...), for screenshots and tests\n"
            "  --hurt <type>:<n>@<s>   Damage every mob of that type when <s> seconds are up (repeatable; ender_dragon:100@6)\n"
            "  --time <ticks>          The time of day once the world is ready (0 sunrise, 6000 noon, 18000 midnight); the clock stops there (for screenshots)\n"
            "  --click <X>,<Y>@<s>     Inject a left click at that window position after <s> seconds\n"
@@ -301,6 +302,8 @@ ClientOptions parseOptions(int argc, const char* const* argv) {
                 from = comma + 1;
             }
             o.vitals = values;
+        } else if (arg == "--effect") {  // for screenshots of the effect icons: --effect regeneration,30,1 (30 seconds at level II; the time defaults to 30, the level to I)
+            o.effects.push_back(nextValue(i, argc, argv));
         } else if (arg == "--time") {
             o.dayTime = std::stoll(nextValue(i, argc, argv));
         } else if (arg == "--gamemode") {

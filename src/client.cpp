@@ -562,6 +562,7 @@ int Client::run() {
     std::vector<std::string> pendingGives = options_.give;
     bool testBoatsSpawned = false;
     std::optional<std::array<float, 4>> pendingVitals = options_.vitals;
+    std::vector<std::string> pendingEffects = options_.effects;  // --effect (applied once the world is ready)
     std::optional<long long> pendingTime = options_.dayTime;
     std::optional<double> pendingDropFrom = options_.dropFrom;
     navigator.setHoldShift(options_.holdShift);
@@ -1060,6 +1061,22 @@ int Client::run() {
             vitals.progress = (*pendingVitals)[3];
             session->setVitals(vitals);
             pendingVitals.reset();
+        }
+        if (session != nullptr && session->ready() && !pendingEffects.empty()) {  // --effect ID[,SECONDS[,AMPLIFIER]]
+            for (const std::string& spec : pendingEffects) {
+                std::string id = spec;
+                double seconds = 30.0;
+                int amplifier = 0;
+                if (const auto comma = id.find(','); comma != std::string::npos) {
+                    seconds = std::stod(id.substr(comma + 1));
+                    id = id.substr(0, comma);
+                    if (const auto second = spec.find(',', comma + 1); second != std::string::npos) amplifier = std::stoi(spec.substr(second + 1));
+                }
+                // ("regeneration" or "minecraft:regeneration": the namespace is the player's own)
+                if (const auto colon = id.find(':'); colon != std::string::npos) id = id.substr(colon + 1);
+                session->addEffect(id, static_cast<int>(seconds * 20.0), amplifier);
+            }
+            pendingEffects.clear();
         }
         if (session != nullptr && session->ready() && pendingTime) {  // --time
             session->setDayTime(*pendingTime, true);

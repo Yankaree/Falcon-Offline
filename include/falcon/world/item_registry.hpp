@@ -38,6 +38,17 @@ struct FoodInfo {
     bool canAlwaysEat = false;
 };
 
+// One effect that using an item applies (the consumable component's on_consume_effects of type "apply_effects"): the effect's id without its namespace
+// ("regeneration"), how long it lasts in ticks, how strong it is (0 is level I, 1 level II ...), whether it shows in the HUD, and how often it lands
+// (1 = always). A golden apple, for one, is [regeneration 100t II (shown), absorption 2400t I (shown)].
+struct MobEffectSpec {
+    std::string id;
+    int duration = 0;
+    int amplifier = 0;
+    bool showIcon = true;
+    float probability = 1.0f;
+};
+
 // One rule of a tool's "tool" component: which blocks, how fast, and whether they drop. `blocks` is "#minecraft:mineable/pickaxe"
 // (a block tag) or a block id; the rule is data only (the tags are resolved where breaking is worked out).
 struct ToolRule {
@@ -77,6 +88,7 @@ struct ItemType {
     std::string consumeAnimation = "eat";
     std::string consumeSound = "entity.generic.eat";
     bool consumeParticles = true;
+    std::vector<MobEffectSpec> consumeEffects;  // what eating or drinking it applies (the consumable component's on_consume_effects)
     int blockIndex = -1;                        // the block this item places (index into BlockRegistry::blocks()), or -1
     std::string useRemainder;                   // item left after using it ("bowl" for stews), empty if none
     std::string spawnEntity;                    // spawn egg: the entity type id it spawns ("zombie"), empty if not a spawn egg

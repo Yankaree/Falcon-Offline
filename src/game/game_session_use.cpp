@@ -66,7 +66,8 @@ void GameSession::tickUsingItem() {
 }
 
 // The last bite, the food (and the sound of it), the burp, and one of the stack is gone (a potion leaves its bottle, a stew its
-// bowl); creative mode uses nothing up. The effects a food or a potion carries (regeneration, hunger, ...) are not applied: there are no effects yet.
+// bowl); creative mode uses nothing up. What the food or the potion carries with it (the effects of its consumable component: a golden apple's regeneration and
+// absorption, a pufferfish's poison) is applied here too.
 void GameSession::completeUsingItem() {
     ItemStack& held = inventory_.item(usedSlot_);
     const ItemStack before = held;
@@ -78,6 +79,7 @@ void GameSession::completeUsingItem() {
         vitals_.saturation = std::clamp(vitals_.saturation + food->saturation, 0.0f, static_cast<float>(vitals_.food));
         playWorldSound("entity.player.burp", SoundSource::Players, 0.5f, 0.9f + randomFloat() * 0.1f);
     }
+    consumeEffectsOf(type);
     // A chorus fruit does not fill the player up so much as take them somewhere else: sixteen tries, each up to eight blocks away in
     // every direction, and the first place where the body fits (two blocks of room, ground within reach, chunks that are there) wins.
     if (!remote_ && type.name == "chorus_fruit" && teleportLikeChorusFruit()) {

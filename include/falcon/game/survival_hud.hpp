@@ -34,17 +34,20 @@ struct SurvivalLayout {
     [[nodiscard]] int foodX(int icon) const { return right - icon * 8 - 9; }
 };
 
-[[nodiscard]] inline SurvivalLayout computeSurvivalLayout(int guiWidth, int guiHeight, float maxHealth = 20.0f) {
+[[nodiscard]] inline SurvivalLayout computeSurvivalLayoutRows(int guiWidth, int guiHeight, int rows) {
     SurvivalLayout l;
     l.left = guiWidth / 2 - 91;
     l.right = guiWidth / 2 + 91;
     l.rowY = guiHeight - 39;
-    const int rows = static_cast<int>(std::ceil(maxHealth / 2.0f / 10.0f));
     l.rowHeight = std::max(10 - (rows - 2), 3);
     l.xpLeft = (guiWidth - 182) / 2;
     l.xpTop = guiHeight - 24 - 5;
     l.levelBaselineY = guiHeight - 24 - 9 - 2;
     return l;
+}
+
+[[nodiscard]] inline SurvivalLayout computeSurvivalLayout(int guiWidth, int guiHeight, float maxHealth = 20.0f) {
+    return computeSurvivalLayoutRows(guiWidth, guiHeight, static_cast<int>(std::ceil(maxHealth / 2.0f / 10.0f)));
 }
 
 // A heart: it is full if both its halves are within the health, half if only the first one is (the health is rounded up).

@@ -186,6 +186,28 @@ public:
     // What the bars show (nothing changes health, food or experience yet, see Vitals); `--vitals` sets it for screenshots.
     void setVitals(const Vitals& vitals) { vitals_ = vitals; }
     [[nodiscard]] const Vitals& vitals() const { return vitals_; }
+
+    // ---- the player's effects (a food's or a potion's own: regeneration, speed, ...) ----
+    // One effect on the player: the game's id without its namespace ("regeneration"), the ticks it has left, how strong it is (0 is level I, 1 level II),
+    // whether the HUD shows an icon for it, and whether it is ambient (the blue edge a beacon's effect has).
+    struct ActiveEffect {
+        std::string id;
+        int duration = 0;
+        int amplifier = 0;
+        bool showIcon = true;
+        bool ambient = false;
+    };
+    // LivingEntity.addEffect: the effects of the same id do not stack, the longer (or, at the same length, the stronger) one wins. An effect with no
+    // duration left is not kept: instant_health, instant_damage and saturation happen at once (healing, hurting, filling the player up).
+    void addEffect(const std::string& id, int durationTicks, int amplifier, bool showIcon = true, bool ambient = false);
+    void removeEffect(const std::string& id);
+    [[nodiscard]] bool hasEffect(const std::string& id) const;
+    [[nodiscard]] int effectAmplifier(const std::string& id) const;  // -1 when that effect is not running
+    [[nodiscard]] const std::vector<ActiveEffect>& activeEffects() const { return effects_; }
+    // The extra hearts an absorption effect gives: they are taken off first (LivingEntity.actuallyHurt) and drawn in yellow over the health.
+    [[nodiscard]] float absorptionHealth() const { return absorption_; }
+    // MobEffect.isBeneficial (MobEffectCategory.BENEFICIAL): the HUD puts these in its first column and every other effect in the second (game_session_effects.cpp).
+    [[nodiscard]] static bool isBeneficialEffect(const std::string& id);
     // Whether the game mode may be changed from here (the world has cheats and the player has the /gamemode permission): the world has cheats
     // on (Create New World: Allow Cheats).
     [[nodiscard]] bool canSwitchGameMode() const { return ready_ && info_.allowCommands; }
@@ -322,6 +344,10 @@ private:
     void loadSave();
     void tickHealth();
     void tickAir();  // Drowning: the air under water, and the damage when it is gone
+    // ---- the player's effects (game_session_effects.cpp) ----
+    void tickEffects();           // the effects' own ticks: their duration, and what each one does while it runs
+    void applyEffectAttributes();  // speed, slowness and jump boost, as the modifiers the game puts on the player's attributes
+    void consumeEffectsOf(const ItemType& type);  // what eating or drinking an item applies (its consumable component's on_consume_effects)
     void causeExhaustion(float amount);  // The food bar goes down as the player does things
     void pickUpItems();
     void tickStatistics(bool jumped);     // the time, the distances and, every second, the advancements (game_session_player.cpp)
@@ -338,6 +364,8 @@ private:
     void drawHotbar(GuiGraphics& graphics, int guiWidth, int guiHeight);
     // Hud.extractPlayerHealth and the experience bar: the hearts above the left of the hotbar, the food above the right, the experience strip between.
     void drawSurvivalBars(GuiGraphics& graphics, int guiWidth, int guiHeight);
+    // Hud.extractEffects: the effect icons in the top right corner (one column for the beneficial ones, one 26 lower for the rest).
+    void drawEffectIcons(GuiGraphics& graphics, int guiWidth);
     // The debug screen's two columns: the left one is the game (position, world, drawing), the right one the PC and what is looked at.
     void drawDebugScreen(GuiGraphics& graphics, int guiWidth);
     [[nodiscard]] std::vector<std::string> debugLinesRight() const;
@@ -528,6 +556,12 @@ private:
     std::unique_ptr<InventoryMenu> inventoryMenu_;
     SelectedItemHighlight highlight_;
     Vitals vitals_;
+    // The player's effects, the extra hearts absorption gives them, and the attributes they had before any effect changed them (the modifiers are worked out from those).
+    std::vector<ActiveEffect> effects_;
+    float absorption_ = 0.0f;
+    long long effectTicks_ = 0;
+    double baseMovementSpeed_ = 0.10000000149011612;
+    double baseJumpStrength_ = 0.41999998688697815;
     std::shared_ptr<WorldEdits> edits_ = std::make_shared<WorldEdits>();
     std::filesystem::path savePath_;
     bool savingEnabled_ = true;
