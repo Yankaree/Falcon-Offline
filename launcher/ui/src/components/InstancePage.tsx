@@ -255,7 +255,10 @@ export function InstancePage({ state }: { state: LauncherState }) {
           <img src={falconLogo} alt="" width={72} height={72} draggable={false} />
         </div>
         <div className="instance-meta">
-          <h1>Falcon</h1>
+          <div className="instance-name">
+            <h1>Falcon</h1>
+            <span className="instance-chip">v{state.app.version}</span>
+          </div>
           <div className="instance-sub">
             <span>
               <Cpu size={14} /> Minecraft Java Edition {game.version}

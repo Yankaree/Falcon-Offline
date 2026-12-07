@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { call } from '../bridge';
 import { dashedUuid } from '../format';
 import { Check, Copy, Gear, HomeIcon, SignOut } from '../icons';
+import { falconLogo } from '../logo';
 import type { Account } from '../types';
 import { Avatar } from './Avatar';
 
@@ -81,6 +82,7 @@ function AccountMenu({ account }: { account: Account }) {
 export function Sidebar({ page, onPage, account, running }: { page: Page; onPage: (page: Page) => void; account: Account | null; running: boolean }) {
   return (
     <nav className="sidebar" aria-label="Main">
+      <img className="sidebar-mark" src={falconLogo} alt="" width={40} height={40} draggable={false} />
       <div className="sidebar-group">
         <NavButton label="Home" active={page === 'home'} onClick={() => onPage('home')}>
           <HomeIcon size={20} />

@@ -89,7 +89,13 @@ function Hero() {
         <span className="hero-shade" />
         <span className="hero-fade" />
       </div>
+      {/* The mark again, large and faint, on the far side of the hero: it reads as the project's own watermark over its own screenshot. */}
+      <img className="hero-mark" src="/falcon.png" alt="" aria-hidden="true" draggable={false} />
       <div className="container hero-content">
+        <span className="hero-badge">
+          <img src="/falcon.png" alt="" width="40" height="40" draggable={false} />
+          <span>Falcon</span>
+        </span>
         <a className="release-pill" href="#changelog">
           <span className="dot" />
           v{VERSION} is out
