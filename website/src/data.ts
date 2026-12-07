@@ -119,9 +119,9 @@ export const changelog = [
       'Exact heights are spent only in the first ring of tiles; further out the corrected surface, sampled every eighth column, is the same picture for a quarter of the cost. The biome was looked up once a column although four by four share one answer.',
       'LOD Distance now goes to Maximum: the whole world (1 874 999 chunks, 24 levels of detail) is about 4.9 s, and the radius past 8192 chunks is saved instead of clamped.',
       '--lod-bench <chunks> measures a build with no frame, queue or GPU, per zone and per phase.',
-      '/tp accepts any height up to the game's twenty million blocks, not just the height of the terrain.',
+      '/tp accepts any height up to the game’s twenty million blocks, not just the height of the terrain.',
       'Held swords, tools and spears draw their sprite again (the native-resolution change made them a slab); the trident is in the hand and in its icon again.',
-      'Mobs, paintings, item frames, dropped items and the third-person body fade into the camera's fog colour instead of black.',
+      'Mobs, paintings, item frames, dropped items and the third-person body fade into the camera’s fog colour instead of black.',
     ],
   },
   {
