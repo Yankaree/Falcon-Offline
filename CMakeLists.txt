@@ -500,6 +500,7 @@ add_library(falcon_core
     src/game/game_session_blocks.cpp
     src/game/game_session_containers.cpp
     src/game/game_session_use.cpp
+    src/game/game_session_effects.cpp
     src/game/game_session_render.cpp
     src/game/fps_test.cpp
     src/game/game_session_debug.cpp
@@ -611,6 +612,21 @@ if(WIN32 AND NOT FALCON_CONSOLE)
         target_link_options(falcon_client PRIVATE -mwindows)
     endif()
 endif()
+
+# The Falcon mark (the red "F" on nothing at all) is packed into the program as bytes, so the client's own screens
+# can draw it beside the name: resources/falcon_mark.png -> a generated source file. It is the same picture the
+# launcher shows and the exe's icon is cut from, at a size that is right for the GUI (see include/falcon/game/falcon_mark.hpp).
+add_executable(falcon_make_blob tools/make_blob.cpp)
+set(FALCON_MARK_CPP "${CMAKE_CURRENT_BINARY_DIR}/falcon_mark_data.cpp")
+add_custom_command(
+    OUTPUT "${FALCON_MARK_CPP}"
+    COMMAND falcon_make_blob "${CMAKE_CURRENT_SOURCE_DIR}/resources/falcon_mark.png" "${FALCON_MARK_CPP}"
+            "falcon/game/falcon_mark.hpp" "falcon::kFalconMarkPng" "falcon::kFalconMarkPngSize"
+    DEPENDS falcon_make_blob "${CMAKE_CURRENT_SOURCE_DIR}/resources/falcon_mark.png"
+    COMMENT "Packing the Falcon mark into the client"
+    VERBATIM
+)
+target_sources(falcon_core PRIVATE "${FALCON_MARK_CPP}")
 
 # The exe's own icon (Explorer, the pinned taskbar shortcut) and the window's title-bar / taskbar icon are
 # the Falcon logo: resources/falcon_icon.png is scaled to the standard icon sizes at build time and packed

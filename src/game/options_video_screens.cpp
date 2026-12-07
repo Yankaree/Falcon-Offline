@@ -1,5 +1,7 @@
 #include "falcon/game/options_video_screens.hpp"
 
+#include "falcon/assets/image.hpp"
+#include "falcon/game/falcon_mark.hpp"
 #include "falcon/game/fps_test.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/key_binds_screen.hpp"
@@ -1064,7 +1066,21 @@ void VideoSettingsScreen::render(GuiGraphics& g, int mouseX, int mouseY, const F
 
     // ---- the pages ----
     g.fill(kMargin, 4, kMargin + kPageWidth, 4 + kIconHeight, withAlpha(kBlack, 0.6f));
-    g.text("Falcon", static_cast<float>(kMargin + 8), static_cast<float>(4 + (kIconHeight - 8) / 2), kWhite, true, false, true);
+    // The Falcon mark beside the name, from the picture packed into the program (falcon/game/falcon_mark.hpp), on no background of its own: the room to its right
+    // is what the word takes (the header is 28 px tall, so the mark is drawn about 20 px tall and keeps the picture's proportions).
+    int nameX = kMargin + 8;
+    if (!mark_.has_value()) {
+        std::vector<unsigned char> bytes(kFalconMarkPng, kFalconMarkPng + kFalconMarkPngSize);
+        if (auto image = decodePng(bytes); image.has_value() && !image->empty()) mark_.emplace(*image, FilterMode::Linear);
+    }
+    if (mark_.has_value() && mark_->height() > 0) {
+        const int markHeight = 16;  // (twice the height of the game's letters, as a logo beside a word is)
+        const int markWidth = std::max(1, markHeight * mark_->width() / mark_->height());
+        // The whole picture (the source region is the texture's own size, not the box it is drawn in).
+        g.blit(*mark_, kMargin + 4, 4 + (kIconHeight - markHeight) / 2, 0.0f, 0.0f, markWidth, markHeight, mark_->width(), mark_->height(), mark_->width(), mark_->height());
+        nameX = kMargin + 4 + markWidth + 3;
+    }
+    g.text("Falcon", static_cast<float>(nameX), static_cast<float>(4 + (kIconHeight - 8) / 2), kWhite, true, false, true);
     for (int i = 0; i < static_cast<int>(m.pages.size()); ++i) {
         const int y = 4 + kIconHeight + i * kWidgetHeight;
         const bool over = mouseX >= kMargin && mouseX < kMargin + kPageWidth && mouseY >= y && mouseY < y + kWidgetHeight;

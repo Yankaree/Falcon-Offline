@@ -5,6 +5,7 @@
 #include "falcon/shaderpacks/modrinth.hpp"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -95,6 +96,8 @@ private:
     std::unique_ptr<VideoSettingsModel> model_;
     Layout layout_;
     EditBox* search_ = nullptr;
+    // The Falcon mark beside the name at the top left, decoded from the picture packed into the program once (falcon/game/falcon_mark.hpp).
+    std::optional<Texture2D> mark_;  // (std::optional<Texture2D> is a plain wrapper here: an empty one means it could not be decoded)
 };
 
 // "Controls": Mouse Settings, Key Binds and the hold/toggle and movement options.
