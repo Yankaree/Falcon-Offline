@@ -1,17 +1,40 @@
 // A tiny offline-mode Minecraft 26.3 (protocol 777) server for looking at how Falcon draws other players without a real server: no world, a grass floor, and scripted players
-// (scenarios.mjs: walk, elytra, poses, ride, switch, turn). It reads the game's registries from the horizon-launcher data folder and blocks.json from a vanilla server's --reports output
-// (FALCON_REPORTS, default %TEMP%/falcon-gen/out/reports).
+// (scenarios.mjs: walk, elytra, poses, ride, switch, turn). It reads the game's registries from the newest copy of 26.3 a launcher has unpacked under %APPDATA% and blocks.json from a
+// vanilla server's --reports output (FALCON_REPORTS, default %TEMP%/falcon-gen/out/reports).
 // usage: node fake_server.mjs <port> <scenario> [seconds]      (it stops by itself); then: Falcon.exe --connect 127.0.0.1:<port> --username Viewer --game-dir <scratch> ...
 // tools/fake_server/capture.ps1 does both with a hidden window and takes a picture.
 import net from 'node:net';
 import fs from 'node:fs';
+import path from 'node:path';
+
+// The data folder of the newest 26.3 that a launcher left unpacked under %APPDATA% (<launcher>\versions\<build>\.local\<client>\26.3). No launcher is named: whichever ones are
+// installed are looked in.
+function findVersionDir(version) {
+  const appdata = process.env.APPDATA;
+  if (!appdata) return null;
+  const found = [];
+  for (const launcher of fs.readdirSync(appdata, { withFileTypes: true })) {
+    if (!launcher.isDirectory()) continue;
+    const versions = path.join(appdata, launcher.name, 'versions');
+    if (!fs.existsSync(versions)) continue;
+    for (const build of fs.readdirSync(versions)) {
+      const local = path.join(versions, build, '.local');
+      if (!fs.existsSync(local)) continue;
+      for (const client of fs.readdirSync(local)) {
+        const dir = path.join(local, client, version);
+        if (fs.existsSync(path.join(dir, 'registries.json'))) found.push(dir);
+      }
+    }
+  }
+  return found.pop() || null;
+}
 
 const port = Number(process.argv[2] || 25598);
 const scenario = process.argv[3] || 'walk';
 const lifetime = Number(process.argv[4] || 60);
 
-const versions = process.env.APPDATA + '/horizon-launcher/versions';
-const dataDir = fs.readdirSync(versions).map((d) => versions + '/' + d + '/.local/horizon-client/26.3').filter((d) => fs.existsSync(d + '/registries.json')).pop();
+const dataDir = findVersionDir('26.3');
+if (!dataDir) throw new Error('no unpacked copy of Minecraft 26.3 was found under %APPDATA%');
 const reg = JSON.parse(fs.readFileSync(dataDir + '/registries.json', 'utf8'));
 const componentId = (n) => reg['minecraft:data_component_type'].entries['minecraft:' + n].protocol_id;
 const itemId = (n) => reg['minecraft:item'].entries['minecraft:' + n].protocol_id;

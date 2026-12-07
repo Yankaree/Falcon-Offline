@@ -12,7 +12,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$OutDir,
     [string]$Seed = "12345",
-    [string]$McDir = "$env:APPDATA\horizon-launcher\minecraft",
+    [string]$McDir = '',   # the folder a launcher installed the game into (default: the one under %APPDATA% that holds this version)
     [string]$Version = "26.3",
     [string]$Java = "C:\Program Files\Java\jdk-25\bin\java.exe",
     [int]$MemoryMB = 3072,
@@ -20,6 +20,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (-not $AcceptEula) { throw "The server will not start without eula=true, which is YOUR agreement to Mojang's EULA (https://aka.ms/MinecraftEULA). Read it, and pass -AcceptEula if you agree." }
+if (-not $McDir) {
+    # (<launcher>\minecraft, found by the client jar: no launcher is named, every launcher installed under %APPDATA% is looked in)
+    $McDir = Get-ChildItem (Join-Path $env:APPDATA '*\minecraft\versions') -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path (Join-Path $_.FullName "$Version\$Version.jar") } |
+        ForEach-Object { Split-Path -Parent (Split-Path -Parent $_.FullName) } | Select-Object -Last 1
+    if (-not $McDir) { throw "no copy of $Version installed under %APPDATA%: pass -McDir <the launcher's minecraft folder>" }
+}
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 
 # The libraries the version needs on Windows, from its json.

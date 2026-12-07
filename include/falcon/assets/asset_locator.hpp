@@ -25,7 +25,7 @@ struct AssetSearchResult {
 // Looks for the game assets, in this order:
 //   1. `explicitDir` (from --assets) - authoritative: no fallback if it is invalid
 //   2. $FALCON_ASSETS_DIR - authoritative as well
-//   3. the newest extracted 26.3 asset tree under %APPDATA%/horizon-launcher/versions
+//   3. the newest 26.3 asset tree that some launcher has already unpacked under %APPDATA% (Windows only, for development)
 [[nodiscard]] AssetSearchResult locateAssets(const std::optional<std::filesystem::path>& explicitDir);
 
 }  // namespace falcon

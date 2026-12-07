@@ -22,7 +22,7 @@ figures are three runs and its memory at render distance 8 three runs (244.6, 24
   seed to Falcon's.
 * **The same options** (`tools/vs_vanilla/common.ps1`, `Write-BenchOptions`): render distance 8 (or 16) and the same simulation distance, vsync off, frame cap off, clouds off, minimal
   particles, no entity shadows, window 854x480, no pausing when the window loses focus.
-* **Vanilla** is started the way the official launcher starts it, from horizon-launcher's copy of the game on this PC: `javaw -Xmx2G` (the official launcher's default heap limit) with
+* **Vanilla** is started the way the official launcher starts it, from the copy of the game installed on this PC by a third-party launcher: `javaw -Xmx2G` (the official launcher's default heap limit) with
   the default garbage collector, `--quickPlaySingleplayer`. A made-up access token is used, and the addresses of Mojang's profile services are pointed at a closed port so that they fail
   at once; with the made-up token they answered slowly (401, 429), which would have been measured as start-up time.
 * **Falcon** is `Falcon.exe` of the 1.2.0 build, with its tables and the game's own `data/` laid out as the launcher lays them out. The player stands where vanilla's player spawned

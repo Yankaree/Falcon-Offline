@@ -69,7 +69,7 @@ On startup it looks for assets in this order:
 
 1. `--assets <dir>`
 2. the `FALCON_ASSETS_DIR` environment variable
-3. on Windows, the newest `26.3\assets` tree under `%APPDATA%\horizon-launcher\versions\*\.local\horizon-client\` (a fallback for development; the launcher passes `--assets` itself)
+3. on Windows, the newest `26.3\assets` tree that a launcher has already unpacked under `%APPDATA%` (a fallback for development; the Falcon launcher passes `--assets` itself)
 
 A plain `.minecraft` folder is not enough: the title screen needs the button sprites, logo, font
 sheets and `en_us.json`, which the launcher keeps inside the client jar rather than in

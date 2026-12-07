@@ -27,8 +27,8 @@ private:
     std::unordered_map<std::string, std::string> hashes_;
 };
 
-// Launcher asset folders worth searching, best first:
-// %APPDATA%/.minecraft/assets, then the one inside %APPDATA%/horizon-launcher/minecraft.
+// Launcher asset folders worth searching, best first: the game folder Falcon uses itself (%APPDATA%/.minecraft/assets), then the "assets" tree
+// of every launcher that installed a copy of the game under %APPDATA% (Windows only).
 [[nodiscard]] std::vector<std::filesystem::path> candidateAssetIndexDirs();
 
 }  // namespace falcon

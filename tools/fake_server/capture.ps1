@@ -5,7 +5,9 @@ if (-not $Exe) { $Exe = Join-Path (Split-Path -Parent (Split-Path -Parent $here)
 if (-not $Out) { $Out = Join-Path $env:TEMP 'falcon-fake-server' }
 New-Item -ItemType Directory -Force $Out | Out-Null
 (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
-$data = Get-ChildItem (Join-Path $env:APPDATA 'horizon-launcher\versions') -Directory | ForEach-Object { Join-Path $_.FullName '.local\horizon-client\26.3' } | Where-Object { Test-Path "$_\registries.json" } | Select-Object -Last 1
+# The newest copy of 26.3 that a launcher has unpacked under %APPDATA% (<launcher>\versions\<build>\.local\<client>\26.3). No launcher is named.
+$data = Get-ChildItem (Join-Path $env:APPDATA '*\versions\*\.local\*\26.3') -Directory -ErrorAction SilentlyContinue |
+    Where-Object { Test-Path "$_\registries.json" } | Select-Object -Last 1
 $scratch = Join-Path $env:TEMP 'falcon-mp-scratch'
 New-Item -ItemType Directory -Force $scratch | Out-Null
 $png = Join-Path $Out "$Name.png"

@@ -642,8 +642,8 @@ void test_game_data_dir() {
     makeSet(files.versionDir("26.3"), true);
     CHECK(GameFiles::isGameDataDir(files.versionDir("26.3")) && files.findGameData("26.3") == std::optional<fs::path>(files.versionDir("26.3")));
     CHECK(!files.findGameData("27.0").has_value());  // another game version is another folder
-    // a set somewhere else (horizon-launcher's, say) is not looked for any more
-    makeSet(root / "elsewhere" / "horizon-launcher" / "versions" / "x" / ".local" / "horizon-client" / "27.0", true);
+    // a set that some other launcher left somewhere else is not looked for any more
+    makeSet(root / "elsewhere" / "AnotherLauncher" / "versions" / "x" / ".local" / "client" / "27.0", true);
     CHECK(!files.findGameData("27.0").has_value());
     // SHA-256, as the tables are checked with it
     CHECK(sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" && sha256Hex("").size() == 64);

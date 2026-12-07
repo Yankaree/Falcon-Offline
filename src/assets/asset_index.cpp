@@ -64,8 +64,17 @@ std::vector<fs::path> candidateAssetIndexDirs() {
     std::vector<fs::path> dirs;
     if (const auto minecraft = minecraftDir()) dirs.push_back(*minecraft / "assets");
 #ifdef _WIN32
+    // A launcher that installs a copy of the game keeps it in a folder of its own under %APPDATA% (%APPDATA%\<launcher>\minecraft), each with
+    // its own "assets" tree of indexes and objects: all of them are looked in. No launcher is named: whichever ones are installed are found.
     if (const char* appdata = std::getenv("APPDATA"); appdata != nullptr) {
-        dirs.push_back(fs::path(appdata) / "horizon-launcher" / "minecraft" / "assets");
+        std::error_code ec;
+        for (fs::directory_iterator launcher(appdata, ec), end; !ec && launcher != end; launcher.increment(ec)) {
+            std::error_code dirEc;
+            if (!launcher->is_directory(dirEc)) continue;
+            const fs::path assets = launcher->path() / "minecraft" / "assets";
+            std::error_code indexEc;
+            if (fs::is_directory(assets / "indexes", indexEc)) dirs.push_back(assets);
+        }
     }
 #endif
     return dirs;

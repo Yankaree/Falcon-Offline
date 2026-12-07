@@ -65,28 +65,45 @@ AssetSearchResult locateAssets(const std::optional<fs::path>& explicitDir) {
     result.notes.push_back("no assets folder was given (--assets <folder>, or FALCON_ASSETS_DIR; the Falcon launcher passes it)");
     return result;
 #else
-    // horizon-launcher keeps an unpacked copy of the 26.3 assets per launcher build.
+    // A launcher that unpacks a version keeps its files inside its own build folders, in a layout that is the same for all of them:
+    // %APPDATA%\<launcher>\versions\<build>\.local\<client>\<version>\assets. The newest such tree on this PC is used as a development
+    // fallback, so a copy of the game that some launcher already unpacked does not have to be pointed at by hand. No launcher is named:
+    // whichever ones are installed are looked in.
+    std::optional<fs::path> best;
+    fs::file_time_type bestTime{};
+    const auto consider = [&](const fs::path& candidate) {
+        if (!isValidAssetRoot(candidate)) return;
+        std::error_code timeEc;
+        const auto t = fs::last_write_time(candidate, timeEc);
+        if (!best || (!timeEc && t > bestTime)) {
+            best = candidate;
+            if (!timeEc) bestTime = t;
+        }
+    };
     if (const char* appdata = std::getenv("APPDATA"); appdata != nullptr) {
-        const fs::path versions = fs::path(appdata) / "horizon-launcher" / "versions";
         std::error_code ec;
-        std::optional<fs::path> best;
-        fs::file_time_type bestTime{};
-        for (fs::directory_iterator it(versions, ec), end; !ec && it != end; it.increment(ec)) {
-            const fs::path candidate =
-                it->path() / ".local" / "horizon-client" / "26.3" / "assets";
-            if (!isValidAssetRoot(candidate)) continue;
-            std::error_code timeEc;
-            const auto t = fs::last_write_time(candidate, timeEc);
-            if (!best || (!timeEc && t > bestTime)) {
-                best = candidate;
-                if (!timeEc) bestTime = t;
+        for (fs::directory_iterator launcher(appdata, ec), launcherEnd; !ec && launcher != launcherEnd; launcher.increment(ec)) {
+            std::error_code dirEc;
+            if (!launcher->is_directory(dirEc)) continue;
+            const fs::path versions = launcher->path() / "versions";
+            std::error_code versionEc;
+            for (fs::directory_iterator build(versions, versionEc), buildEnd; !versionEc && build != buildEnd; build.increment(versionEc)) {
+                std::error_code buildEc;
+                if (!build->is_directory(buildEc)) continue;
+                const fs::path unpacked = build->path() / ".local";
+                std::error_code localEc;
+                for (fs::directory_iterator client(unpacked, localEc), clientEnd; !localEc && client != clientEnd; client.increment(localEc)) {
+                    std::error_code clientEc;
+                    if (!client->is_directory(clientEc)) continue;
+                    consider(client->path() / "26.3" / "assets");
+                }
             }
         }
         if (best) {
-            result.location = AssetLocation{*best, "horizon-launcher 26.3 assets"};
+            result.location = AssetLocation{*best, "an unpacked copy of the 26.3 assets"};
             return result;
         }
-        result.notes.push_back("no valid 26.3 asset tree under " + describe(versions));
+        result.notes.push_back("no unpacked 26.3 asset tree was found under " + describe(appdata));
     } else {
         result.notes.push_back("%APPDATA% is not set");
     }

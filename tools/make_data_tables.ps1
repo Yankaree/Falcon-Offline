@@ -1,5 +1,5 @@
 param(
-    [string]$From = '',                                  # a folder that holds the tables (default: the newest horizon-launcher export of 26.3 on this PC)
+    [string]$From = '',                                  # a folder that holds the tables (default: the newest copy of 26.3 that a launcher has unpacked under %APPDATA%)
     [string]$Out = (Join-Path $env:TEMP 'falcon-data-tables'),
     [string]$Version = '26.3',
     [string]$Tag = ''                                    # the release the zip will be uploaded to, e.g. v1.2.0 (default: the version in the launcher's CMakeLists)
@@ -10,7 +10,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $files = @('registries.json', 'model-states.json', 'gameplay-facts.json', 'facts.json', 'items.json', 'block-behaviours.json', 'cached-collision.nbt', 'creative-inventory.json', 'entity-models.json', 'movement-properties.nbt', 'commands.json', 'biome-parameters/overworld.json')
 if (-not $From) {
-    $From = Get-ChildItem (Join-Path $env:APPDATA 'horizon-launcher\versions') -Directory | ForEach-Object { Join-Path $_.FullName ".local\horizon-client\$Version" } |
+    # (<launcher>\versions\<build>\.local\<client>\<version>: no launcher is named, every launcher installed under %APPDATA% is looked in)
+    $From = Get-ChildItem (Join-Path $env:APPDATA "*\versions\*\.local\*\$Version") -Directory -ErrorAction SilentlyContinue |
         Where-Object { Test-Path (Join-Path $_ 'registries.json') } | Sort-Object { (Get-Item (Join-Path $_ 'registries.json')).LastWriteTime } | Select-Object -Last 1
 }
 if (-not $From -or -not (Test-Path $From)) { throw "no folder with the tables: pass -From" }
