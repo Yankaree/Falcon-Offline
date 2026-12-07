@@ -1,7 +1,7 @@
 // Everything the page states as a number lives here, with where it comes from. The measurements are those of
 // docs/vs-vanilla.md (docs/benchmarks/vs-vanilla.json) and docs/performance.md; change them together with those files.
 
-export const VERSION = '1.4.2';
+export const VERSION = '1.4.3';
 export const REPO = 'https://github.com/itarqos5/Falcon';
 export const RELEASE = 'https://github.com/itarqos5/Falcon/releases/latest';
 export const LAUNCHER_SIZE = '9.5 MB';
@@ -94,6 +94,23 @@ export const shots = [
 
 export const changelog = [
   {
+    version: '1.4.3',
+    date: '7 December 2026',
+    summary: 'Status effects, the game’s own clouds, structures, and a new mark in red on black.',
+    items: [
+      'Status effects exist: what a food or a potion carries is applied from the game’s own item data (a golden apple’s regeneration and absorption), and resistance, water breathing, fire resistance, regeneration, poison, wither, speed, slowness and jump boost do their work. They are saved with the world, drawn as the HUD’s icons, and --effect puts one on the player.',
+      'The extra hearts absorption gives are drawn as the game draws them: yellow, after the health ones.',
+      'The clouds are the game’s own cells, each with the face and the sides the camera can see and the game’s shading, tested against the terrain and writing depth — no longer one flat layer that the fog cut off in a straight line.',
+      'The first structures: desert pyramids, where the seed puts them, and chorus plants on the End’s outer islands.',
+      'Multiplayer: signed chat is read as the game writes it (the name and the message came out as “<?>” before), and a text display moves over the duration the server gave it instead of jumping between positions.',
+      'The End: the portal is a surface with its own picture, the dragon’s wings beat, and clouds are no longer drawn in the Nether or the End.',
+      'Boats you put down, ride and hit; the compass and the lodestone compass; iron bars that join what is put beside them.',
+      'World saving keeps the block edits in region files written as they change, instead of one file that grows with every block ever placed.',
+      'The video settings page shows the mark beside the name, and a copy of the game that any launcher installed is found on its own.',
+      'A new icon and a new look: the Falcon mark in red on pure black, in the launcher and on this page.',
+    ],
+  },
+  {
     version: '1.4.2',
     date: '4 December 2026',
     summary: 'LODs about twice as fast, the whole world as an LOD distance, and held items put right.',
@@ -123,9 +140,9 @@ export const changelog = [
 ];
 
 export const missing = [
-  'Structures, villages, villagers and trading',
+  'Villages, villagers and trading (desert pyramids are in: they are the first structure)',
   'The anvil, enchanting table, brewing stand and most other windows',
-  'Potion and food effects, and the crumbs when eating',
+  'Food and potion effects exist now, but brewing and the crumbs when eating do not',
   'Redstone beyond levers, doors, buttons, comparators and pistons',
   'Steering mounts other than boats',
   'Multiplayer has so far been tried mostly against a test server in offline mode',
