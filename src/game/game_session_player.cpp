@@ -38,6 +38,8 @@ void GameSession::tickFovModifier() {
     float target = 1.0f;
     if (usingSpyglass_) {
         target = 0.1f;
+    } else if (zoomKeyHeld_) {
+        target = zoomFactor_;  // (the wheel moves it while the key is held, so the view follows the next tick)
     } else {
         if (player_.flying) target *= 1.1f;
         const float speed = player_.sprinting ? 1.3f : 1.0f;  // (the movement speed against the walking speed of 0.1)

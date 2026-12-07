@@ -588,7 +588,7 @@ void GameSession::applyLook(bool active) {
     // mouse movement, and Player::turn applies the 0.15 degrees: 0.5 ("Sensitivity: 100%") is 0.15 degrees per pixel.
     const double f = services_.options.mouseSensitivity * 0.6000000238418579 + 0.20000000298023224;
     const double f3x8 = f * f * f * 8.0;
-    const double lookScale = usingSpyglass_ ? static_cast<double>(fovModifier_) : 1.0;
+    const double lookScale = usingSpyglass_ || zoomKeyHeld_ ? static_cast<double>(fovModifier_) : 1.0;  // (the look slows down with the view, as a spyglass's does)
     player_.turn(dx * f3x8 * lookScale * (services_.options.invertXMouse ? -1.0 : 1.0), dy * f3x8 * lookScale * (services_.options.invertYMouse ? -1.0 : 1.0));
     if (boat_ && riding()) clampRiderYaw(boat_->yaw);  // (Entity.turn: the vehicle is told, and a boat holds the rider's head within 105 degrees)
     if (LocalBoat* local = ridingLocalBoat() ? localBoat(ridingBoatId_) : nullptr) clampRiderYaw(local->body.yaw);
@@ -706,8 +706,9 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     renderer_.setSmoothLighting(services_.options.ambientOcclusion);
     renderer_.setCutoutLeaves(services_.options.cutoutLeaves);
     renderer_.setLods({services_.options.lodsEnabled, services_.options.lodChunkRadius, services_.options.lodDetail});
-    {   // A spyglass looks far, and what is far is a LOD: the chunks it looks at are made and drawn as real chunks while it is up (out to 10 times the render distance, at most 56
-        // chunks), in a cone as wide as the zoomed view.
+    {   // A spyglass, or the zoom key of Falcon Extras, looks far, and what is far is a LOD: the chunks it looks at are made and
+        // drawn as real chunks while it is up (out to 10 times the render distance, at most 56 chunks), in a cone as wide as
+        // the zoomed view.
         constexpr float pi = 3.14159265358979f;
         // (Test aids: FALCON_TEST_ZOOM holds a spyglass to the eye of a pinned camera, where no tick would zoom it; FALCON_NO_ZOOM_CHUNKS leaves the cone out, to compare.)
         static const bool testZoom = std::getenv("FALCON_TEST_ZOOM") != nullptr, noZoomChunks = std::getenv("FALCON_NO_ZOOM_CHUNKS") != nullptr;
@@ -715,7 +716,11 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
             usingSpyglass_ = true;
             fovModifier_ = fovModifierO_ = 0.1f;
         }
-        const bool zoom = usingSpyglass_ && ready_ && perspective_ == 0 && info_.gameType != 3 && !remote_ && !noZoomChunks;
+        // The zoom key (Falcon Extras), held: the view narrows to zoomFactor_. A pinned camera takes no ticks, where the
+        // FOV would ease in, so there the narrow view is set at once (a test aid, like FALCON_TEST_ZOOM above).
+        zoomKeyHeld_ = !usingSpyglass_ && ready_ && perspective_ == 0 && info_.gameType != 3 && !dead_ && isDown("key.zoom");
+        if (pinnedPose_ && zoomKeyHeld_) fovModifier_ = fovModifierO_ = zoomFactor_;
+        const bool zoom = (usingSpyglass_ || zoomKeyHeld_) && ready_ && perspective_ == 0 && info_.gameType != 3 && !remote_ && !noZoomChunks;
         const float yaw = static_cast<float>(player_.yaw) * pi / 180.0f;
         const float verticalFov = static_cast<float>(services_.options.fov) * fovModifier_ * pi / 180.0f;
         const float horizontalHalf = std::atan(std::tan(verticalFov * 0.5f) * lastAspect_);
@@ -1004,6 +1009,12 @@ void GameSession::pickBlock(Block block) {
 }
 
 void GameSession::onScroll(double dy) {
+    if (zoomKeyHeld_) {  // Falcon Extras' zoom: the wheel zooms in (up) or back (down), each notch a fifth closer or further
+        if (dy == 0.0) return;
+        const double notch = services_.options.discreteMouseScroll ? (dy > 0 ? 1.0 : -1.0) : dy;
+        zoomFactor_ = std::clamp(zoomFactor_ * static_cast<float>(std::pow(0.8, notch)), 0.1f, 0.5f);  // 10x at most, 2x at least
+        return;
+    }
     if (dy == 0.0 || info_.gameType == 3) return;
     // ScrollWheelHandler.onMouseScroll: the notches (all of them one, with the discrete wheel) times the sensitivity add up, and a hotbar slot is moved for each whole one.
     const double step = (services_.options.discreteMouseScroll ? (dy > 0 ? 1.0 : -1.0) : dy) * services_.options.mouseWheelSensitivity;

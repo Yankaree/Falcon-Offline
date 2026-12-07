@@ -614,6 +614,10 @@ private:
     // ---- eating and drinking (game_session_use.cpp): LivingEntity.startUsingItem / updatingUsingItem / completeUsingItem and Consumable ----
     bool usingItem_ = false;
     bool usingSpyglass_ = false;
+    // The zoom key (Options > Falcon Extras): held, the view narrows to zoomFactor_ and the wheel moves zoomFactor_ between
+    // 0.1 (10x, as narrow as a spyglass) and 0.5 (2x). It is read every frame, not every tick, so a pinned camera sees it too.
+    bool zoomKeyHeld_ = false;
+    float zoomFactor_ = 0.25f;  // 4x until the wheel changes it
     float lastAspect_ = 16.0f / 9.0f;  // the window's width over its height, as of the last frame drawn (the zoom's cone is as wide as the view)
     [[nodiscard]] bool usingSpyglass() const { return usingSpyglass_; }
     void startUsingSpyglass();
