@@ -28,6 +28,21 @@ std::optional<LevelInfo> readLevelInfo(const std::filesystem::path& worldDir) {
     if (const NbtTag* generation = data->get("WorldGenSettings")) info.seed = generation->getInt("seed", 0);
     if (info.seed == 0) info.seed = data->getInt("RandomSeed", 0);
 
+    // The game rules the world was made with and has had changed (the game keeps every one of them here).
+    if (const NbtTag* rules = data->get("GameRules"); rules != nullptr && rules->type == NbtTag::Type::Compound) {
+        for (const auto& [rule, value] : rules->fields) {
+            if (value.type == NbtTag::Type::String) info.gameRules[rule] = value.text;
+        }
+    }
+    // The data packs the world has on (LevelData's DataPacks: what is enabled, in order, and what was turned off).
+    if (const NbtTag* packs = data->get("DataPacks"); packs != nullptr) {
+        if (const NbtTag* enabled = packs->get("Enabled"); enabled != nullptr && enabled->type == NbtTag::Type::List) {
+            for (const NbtTag& item : enabled->items) {
+                if (item.type == NbtTag::Type::String) info.dataPacks.push_back(item.text);
+            }
+        }
+    }
+
     // Falcon's own note: the world type the player picked.
     const NbtTag* own = data->get("Falcon");
     if (own == nullptr) own = data->get("ApexClient");  // (worlds made while the game was still called Apex Client are Falcon's too)

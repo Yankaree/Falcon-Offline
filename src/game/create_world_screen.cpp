@@ -1,4 +1,6 @@
 #include "falcon/game/create_world_screen.hpp"
+#include "falcon/game/data_pack_screen.hpp"
+#include "falcon/game/game_rules.hpp"
 #include "falcon/util/log.hpp"
 
 #include "falcon/util/text_util.hpp"
@@ -191,7 +193,7 @@ void CreateWorldScreen::buildContent() {
 
     switch (tab_) {
         case kWorldTab: buildWorldTab(createWorldTabGrid(layout_, 310, 117)); break;
-        case kMoreTab: buildMoreTab(createWorldTabGrid(layout_, 210, 76)); break;
+        case kMoreTab: buildMoreTab(createWorldTabGrid(layout_, 210, 48)); break;
         default: buildGameTab(createWorldTabGrid(layout_, 210, 117)); break;
     }
     refresh();
@@ -220,7 +222,6 @@ void CreateWorldScreen::buildGameTab(const Rect& g) {
     // The cheats button carries its name ("Allow Cheats: ON"), unlike the short switches of the World tab.
     cheatsButton_ = &addToggle({g.x, g.y + 97, 210, 20}, settings_.effectiveAllowCommands(),
                                [this](bool on) { settings_.allowCommands = on; }, "selectWorld.allowCommands");
-    // (26.3 is a stable version: there is no Experiments button on this tab; it is on the More tab.)
 }
 
 void CreateWorldScreen::buildWorldTab(const Rect& g) {
@@ -250,10 +251,29 @@ void CreateWorldScreen::buildWorldTab(const Rect& g) {
 }
 
 void CreateWorldScreen::buildMoreTab(const Rect& g) {
-    // Game Rules, Experiments and Data Packs lead to screens this client does not have.
-    addLockedButton(text("selectWorld.gameRules"), {g.x, g.y, 210, 20});
-    addLockedButton(text("selectWorld.experiments"), {g.x, g.y + 28, 210, 20});
-    addLockedButton(text("selectWorld.dataPacks"), {g.x, g.y + 56, 210, 20});
+    // Game Rules and Data Packs, as the game's More tab has them. Its third button, Experiments, is not shown: this client
+    // has no experimental features to switch on (26.3 is a stable version, and what a pack asks for here is not run).
+    addButton(text("selectWorld.gameRules"), {g.x, g.y, 210, 20}, [this] {
+        navigator_.push(std::make_unique<NewWorldGameRulesScreen>(navigator_, services_, settings_.gameRules));
+    });
+    addButton(text("selectWorld.dataPacks"), {g.x, g.y + 28, 210, 20}, [this] {
+        navigator_.push(std::make_unique<DataPackScreen>(navigator_, services_, settings_.dataPacks));
+    });
+}
+
+void NewWorldGameRulesScreen::addOptions() {
+    addGameRuleRows(
+        [this](const std::string& rule) {
+            const auto it = rules_.find(rule);
+            return it != rules_.end() ? it->second : defaultGameRules().at(rule);
+        },
+        [this](const std::string& rule, const std::string& value) {
+            if (value == defaultGameRules().at(rule)) {
+                rules_.erase(rule);  // (back to the default: the world need not remember it)
+            } else {
+                rules_[rule] = value;
+            }
+        });
 }
 
 void CreateWorldScreen::refresh() {

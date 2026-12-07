@@ -4,9 +4,11 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
+#include <vector>
 
 namespace falcon {
 
@@ -27,6 +29,10 @@ struct NewWorldSettings {
     bool generateStructures = true;
     bool bonusChest = false;
     NewWorldType type = NewWorldType::Default;
+    // The game rules changed in the More tab. The rest of the rules keep their defaults; level.dat is written with all of them.
+    std::map<std::string, std::string> gameRules;
+    // The data packs chosen in the More tab, by their id ("file/MyPack.zip"); the world starts with the game's own data.
+    std::vector<std::string> dataPacks;
 
     // The values the game really uses (WorldCreationUiState): Hardcore forces Hard difficulty, no
     // cheats and no bonus chest.

@@ -538,6 +538,9 @@ private:
     const ResourceManager& resources_;
     Window& window_;
     LevelInfo info_;
+    // The game's data as this world reads it: its own folder, with the world's data packs laid over it (declared here so it
+    // is built before everything that reads it: the world generator is made along with the other members).
+    std::filesystem::path dataRoot_;
     std::shared_ptr<const BlockRegistry> registry_;
     std::shared_ptr<const BlockSupport> support_;  // what plants and double blocks need to stay (null: the game files are missing)
     std::unique_ptr<PlayerPreview> playerPreview_;  // the player model drawn in the inventory screens (null if the game files lack it)
@@ -719,7 +722,6 @@ private:
     std::shared_ptr<const daycycle::Timeline> timeline_;  // the game's own day (null: the closed-form approximation)
     int burnTicks_ = 0;  // how long the player is still on fire
     std::unique_ptr<BlockTags> blockTags_;
-    std::filesystem::path dataRoot_;
     std::unique_ptr<net::MultiplayerClient> remote_;  // the server this session plays on (null: a world of this computer)
     net::RemoteHandler remoteHandler_;
     std::string remoteLost_;

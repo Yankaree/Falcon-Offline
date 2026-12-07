@@ -384,6 +384,7 @@ add_library(falcon_core
     src/world/light.cpp
     src/world/decoration.cpp
     src/world/structures.cpp
+    src/world/data_packs.cpp
     src/world/structure_buildings.cpp
     src/world/terrain.cpp
     src/world/mesher.cpp
@@ -514,6 +515,7 @@ add_library(falcon_core
     src/game/inventory_screen.cpp
     src/game/recipe_book.cpp
     src/game/create_world_screen.cpp
+    src/game/data_pack_screen.cpp
     src/game/join_multiplayer_screen.cpp
     src/game/server_screens.cpp
     src/game/safety_screen.cpp

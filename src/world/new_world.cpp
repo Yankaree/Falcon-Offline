@@ -1,12 +1,15 @@
-#include "falcon/world/new_world.hpp"
+﻿#include "falcon/world/new_world.hpp"
 
+#include "falcon/game/game_rules.hpp"
 #include "falcon/util/text_util.hpp"
 #include "falcon/world/level_summary.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iterator>
 #include <limits>
+#include <map>
 
 namespace falcon {
 namespace {
@@ -40,13 +43,19 @@ bool isReservedName(const std::string& name) {
 
 // FileUtil.findAvailableName(saves, name, ""). Nullopt where the game would throw (and fall back to
 // the name "World").
-std::optional<std::string> findAvailableName(const fs::path& savesDir, const std::string& name) {
+// FileUtil.sanitizeName: the characters a file name cannot have (and ".") become "_", and a device name is fenced in.
+std::string sanitizeName(const std::string& name) {
     std::u32string safe;
     for (const char32_t c : decodeUtf8(name)) {
         safe.push_back(isIllegalFileChar(c) || c == U'.' ? U'_' : c);  // "." too: no extension tricks
     }
     std::string base = encodeUtf8(safe);
     if (isReservedName(base)) base = "_" + base + "_";
+    return base;
+}
+
+std::optional<std::string> findAvailableName(const fs::path& savesDir, const std::string& name) {
+    std::string base = sanitizeName(name);
 
     // "World (3)" carries on counting from 3.
     int count = 0;
@@ -168,6 +177,20 @@ NbtTag buildLevelDat(const NewWorldSettings& settings, std::int64_t seed, std::i
     NbtTag falconNote = NbtTag::compound();
     falconNote.put("world_type", NbtTag::ofString(typeName(settings.type)));
 
+    // The world's game rules, as the game keeps them (Data.GameRules, a compound of strings): every rule with the value
+    // the world starts with, and the ones the player changed in the More tab over those.
+    std::map<std::string, std::string> rules = defaultGameRules();
+    for (const auto& [rule, value] : settings.gameRules) rules[rule] = value;
+    NbtTag gameRules = NbtTag::compound();
+    for (const auto& [rule, value] : rules) gameRules.put(rule, NbtTag::ofString(value));
+
+    // The data packs the world starts with (LevelData.DataPacks): the game's own data, then the chosen packs in order, and
+    // nothing turned off. A world made without any pack carries the list with just "vanilla" in it, as the game writes it.
+    std::vector<NbtTag> packIds{NbtTag::ofString("vanilla")};
+    for (const std::string& id : settings.dataPacks) packIds.push_back(NbtTag::ofString(id));
+    NbtTag dataPacks = NbtTag::compound();
+    dataPacks.put("Enabled", NbtTag::ofList(std::move(packIds))).put("Disabled", NbtTag::ofList({}));
+
     NbtTag data = NbtTag::compound();
     data.put("version", NbtTag::ofInteger(Type::Int, 19133))
         .put("DataVersion", NbtTag::ofInteger(Type::Int, kCurrentDataVersion))
@@ -176,6 +199,8 @@ NbtTag buildLevelDat(const NewWorldSettings& settings, std::int64_t seed, std::i
         .put("allowCommands", NbtTag::ofBool(settings.effectiveAllowCommands()))
         .put("LastPlayed", NbtTag::ofInteger(Type::Long, nowMillis))
         .put("difficulty_settings", std::move(difficulty))
+        .put("GameRules", std::move(gameRules))
+        .put("DataPacks", std::move(dataPacks))
         .put("Version", std::move(version))
         .put("WorldGenSettings", std::move(generation))
         .put("Falcon", std::move(falconNote));
@@ -207,7 +232,7 @@ bool createWorldFolder(const fs::path& savesDir, const std::string& folder, cons
     };
     const std::vector<unsigned char> levelDat = gzipStored(serializeNbt(buildLevelDat(settings, seed, nowMillis)));
     if (!writeFile(dir / "level.dat", levelDat)) return fail("level.dat");
-    // session.lock holds writeUTF("☃") (the snowman), as the game writes it.
+    // session.lock holds writeUTF("â˜ƒ") (the snowman), as the game writes it.
     if (!writeFile(dir / "session.lock", {0x00, 0x03, 0xE2, 0x98, 0x83})) return fail("session.lock");
     return true;
 }

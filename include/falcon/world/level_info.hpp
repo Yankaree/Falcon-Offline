@@ -4,8 +4,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace falcon {
 
@@ -22,6 +24,12 @@ struct LevelInfo {
     // Minecraft has real terrain in region files that Falcon cannot read: it can only show a generated stand-in.
     bool madeByFalcon = false;
     bool remote = false;  // not a world of this computer: the session plays on a server (nothing is generated or saved)
+    // The world's game rules as level.dat keeps them (Data.GameRules, a compound of strings). A rule missing here has never
+    // been changed since the world was made; the save file's own rules (from /gamerule) are applied over these.
+    std::map<std::string, std::string> gameRules;
+    // The data packs the world has on (Data.DataPacks.Enabled, the game's own tag): "vanilla" first, then the packs by the
+    // id they are known by ("file/MyPack.zip"). Empty for a world made before it had any.
+    std::vector<std::string> dataPacks;
 };
 
 // Reads <worldDir>/level.dat; nullopt if it is missing or damaged.

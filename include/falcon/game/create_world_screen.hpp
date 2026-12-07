@@ -1,5 +1,6 @@
 #pragma once
 
+#include "falcon/game/game_options_screen.hpp"
 #include "falcon/game/screen_services.hpp"
 #include "falcon/ui/rect.hpp"
 #include "falcon/ui/screen.hpp"
@@ -7,9 +8,24 @@
 
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <string>
 
 namespace falcon {
+
+// "Edit Game Rules" of a world that is being made (Create New World > More): the same rows as the in-game screen, read
+// from and written into the new world's settings rather than a world being played.
+class NewWorldGameRulesScreen : public GameOptionsScreen {
+public:
+    NewWorldGameRulesScreen(ScreenNavigator& navigator, ScreenServices& services, std::map<std::string, std::string>& rules)
+        : GameOptionsScreen(navigator, services, "editGamerule.title"), rules_(rules) {}
+
+protected:
+    void addOptions() override;
+
+private:
+    std::map<std::string, std::string>& rules_;  // only the rules the player changed; the rest keep the game's defaults
+};
 
 // CreateWorldScreen's geometry (GUI units): a 24 tall tab bar on top, a 33 tall footer with the
 // Create New World and Cancel buttons, and the tab contents in between.
@@ -33,10 +49,10 @@ inline constexpr int kCreateWorldFooterHeight = 33;
 // The Create New World screen: the Game, World and More tabs, a Create New World button that saves
 // the world into <game dir>/saves, and Cancel.
 //
-// What exists: every option of the Game tab and the World tab except the editors behind Customize,
-// and the Alt-key "Debug Mode" world type. Game Rules, Experiments and Data Packs (the More tab) are
-// shown locked. What "Create" does is write the world's folder (level.dat + session.lock): there is no
-// world generation and no way to play a world yet.
+// What exists: every option of the Game tab and the World tab except the editors behind Customize, the Game Rules of the
+// More tab (they are written into the new world's level.dat and take effect as it is played), and Data Packs. There is no
+// Experiments button: this client runs no experimental features, so a screen that could only switch them on is not shown.
+// What "Create" does is write the world's folder (level.dat + session.lock) and start it.
 class CreateWorldScreen : public Screen {
 public:
     // `onCreated` is called with the new world's folder name after the screen has closed itself.

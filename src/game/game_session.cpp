@@ -4,6 +4,7 @@
 
 #include "falcon/game/block_placement.hpp"
 #include "falcon/world/block_outlines.hpp"
+#include "falcon/world/data_packs.hpp"
 #include "falcon/game/creative_tabs.hpp"
 #include "falcon/game/item_names.hpp"
 #include "falcon/game/item_render.hpp"
@@ -120,11 +121,10 @@ std::shared_ptr<const ItemRegistry> loadItems(const ScreenServices& services, co
 
 // The game-exact world generator for this world's type (normal, amplified), or null for Superflat and when the game's
 // data cannot be read (the simple built-in terrain is used then).
-std::shared_ptr<const worldgen::OverworldGenerator> makeOverworld(const ResourceManager& resources, const BlockRegistry& registry, const LevelInfo& info) {
+std::shared_ptr<const worldgen::OverworldGenerator> makeOverworld(const std::filesystem::path& dataDir, const BlockRegistry& registry, const LevelInfo& info) {
     if (info.remote) return nullptr;  // (a server makes the world)
     const char* preset = worldgen::worldPresetFor(info.style);
     if (preset == nullptr) return nullptr;
-    const std::filesystem::path dataDir = resources.dataRoot();
     worldgen::GeneratorOptions options;
     std::string error;
     if (!worldgen::loadWorldPreset(dataDir, preset, options, error)) {
@@ -145,22 +145,32 @@ std::shared_ptr<const worldgen::OverworldGenerator> makeOverworld(const Resource
 
 }  // namespace
 
+// The game's data for this world: its own, with the data packs the world has on laid over it (no pack: the game's folder
+// itself, nothing built). Every loader of this session reads through this one root, so the world generation, the loot tables,
+// the tags, the advancements and the rest all see the packs.
+std::filesystem::path worldDataRoot(const ScreenServices& services, const ResourceManager& resources, const LevelInfo& info) {
+    if (info.remote) return resources.dataRoot();
+    const std::filesystem::path worldDir = services.gameDir / "saves" / pathFromUtf8(info.folder);
+    const std::vector<DataPack> available = findDataPacks(services.gameDir, worldDir);
+    return dataRootWithPacks(resources.dataRoot(), enabledDataPacks(available, info.dataPacks), services.gameDir / "falcon_cache");
+}
+
 GameSession::GameSession(ScreenServices& services, const ResourceManager& resources, Window& window, const LevelInfo& info)
     : services_(services),
       resources_(resources),
       window_(window),
       info_(info),
+      dataRoot_(worldDataRoot(services, resources, info)),
       registry_(loadRegistry(services, resources)),
       models_(resources, *registry_),
       itemIcons_(models_),
       hand_(resources, models_, itemIcons_),
-      overworld_(makeOverworld(resources, *registry_, info)),
+      overworld_(makeOverworld(dataRoot_, *registry_, info)),
       // The pool holds every core the Highest FPS Test may activate; setActiveWorkers() decides how many
       // take jobs: all but one while loading, all but two while playing, and every core for the test.
       renderer_(models_, info.seed, info.style, std::clamp(everyCore(), 3u, 32u), overworld_) {
     falcon::log::line("chunk workers: %u of %u logical processors (%u while loading, %u for LODs)\n", workerCount(), logicalCores(), loadWorkerCount(), lodWorkerCount());
     (void)loadItems(services, resources, *registry_);
-    dataRoot_ = resources.dataRoot();
     advancementTree_ = AdvancementTree::load(dataRoot_);
     if (!services.playerUuid.empty()) {  // the account's own skin (what anyone sees of an account is public)
         localSkins_ = std::make_unique<net::SkinFetcher>();
@@ -178,13 +188,13 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
         if (!remote_) dropFromPlayer(thrown);  // (on a server the click is told to it and it throws the item)
     };  // (Player.drop: a click outside the menu throws it)
     inventoryMenu_ = std::make_unique<InventoryMenu>(menuPlayer);
-    waterFogs_ = WaterFogTable::load(resources.dataRoot());  // the biomes' water fog colours (data/.../worldgen/biome)
+    waterFogs_ = WaterFogTable::load(dataRoot_);  // the biomes' water fog colours (data/.../worldgen/biome)
     {
         std::string supportError;
-        support_ = BlockSupport::loadFromGameData(resources.dataRoot(), *registry_, supportError);
+        support_ = BlockSupport::loadFromGameData(dataRoot_, *registry_, supportError);
         {  // blocks that fall, fire and TNT
             std::string behaviourError;
-            behaviours_ = BlockBehaviours::loadFromGameData(resources.dataRoot(), *registry_, behaviourError);
+            behaviours_ = BlockBehaviours::loadFromGameData(dataRoot_, *registry_, behaviourError);
             if (!behaviours_) {
                 falcon::log::line("block behaviours: %s (sand will not fall, fire and TNT will not work)\n", behaviourError.c_str());
             } else {
@@ -241,17 +251,17 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
         }
         {
             std::string commandError;
-            commands_ = CommandTree::loadFromGameData(resources.dataRoot(), commandError);
+            commands_ = CommandTree::loadFromGameData(dataRoot_, commandError);
             if (!commands_) falcon::log::line("commands: %s (the chat cannot run commands)\n", commandError.c_str());
         }
         {
             std::string timelineError;
-            timeline_ = daycycle::Timeline::loadFromGameData(resources.dataRoot(), timelineError);
+            timeline_ = daycycle::Timeline::loadFromGameData(dataRoot_, timelineError);
             if (!timeline_) falcon::log::line("day cycle: %s (using the approximation)\n", timelineError.c_str());
         }
-        blockTags_ = std::make_unique<BlockTags>(resources.dataRoot() / "data" / "minecraft" / "tags" / "block", *registry_);
+        blockTags_ = std::make_unique<BlockTags>(dataRoot_ / "data" / "minecraft" / "tags" / "block", *registry_);
         mining_ = std::make_unique<MiningRules>(*registry_, *blockTags_);
-        loot_ = std::make_unique<BlockLoot>(resources.dataRoot(), *registry_);
+        loot_ = std::make_unique<BlockLoot>(dataRoot_, *registry_);
         {  // the mobs: what they need of the world
             MobsHost mobHost;
             mobHost.sound = [this](const std::string& event, double x, double y, double z, float volume, float pitch, bool hostile) {
@@ -287,13 +297,13 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
         }
         if (!support_) falcon::log::line("plant rules: %s (plants will not pop off)\n", supportError.c_str());
         std::string previewError;
-        playerPreview_ = PlayerPreview::create(resources, resources.dataRoot(), previewError);
+        playerPreview_ = PlayerPreview::create(resources, dataRoot_, previewError);
         if (!playerPreview_) falcon::log::line("player model: %s (the inventory will not show the player)\n", previewError.c_str());
         std::string bodyError;
-        body_ = PlayerBodyRenderer::create(resources, resources.dataRoot(), bodyError);
+        body_ = PlayerBodyRenderer::create(resources, dataRoot_, bodyError);
         if (!body_) falcon::log::line("player model: %s (F5 will not show the player)\n", bodyError.c_str());
         std::string mobError;
-        mobs_ = MobRenderer::create(resources, resources.dataRoot(), mobError);
+        mobs_ = MobRenderer::create(resources, dataRoot_, mobError);
         if (!mobs_) falcon::log::line("mobs: %s (they will not be drawn)\n", mobError.c_str());
     }
     const auto spawn = renderer_.findSpawn();
@@ -328,6 +338,12 @@ GameSession::~GameSession() {
 // What loadSave() puts back: the player (where they stood, what they carried and how they were), and the items lying about. The block edits are read into
 // `edits_` and applied by the renderer to every chunk it makes.
 void GameSession::loadSave() {
+    // The world's game rules as level.dat keeps them (what Create New World's More tab set), then what /gamerule changed
+    // since, which the save file carries and which is applied over these below.
+    for (const auto& [rule, value] : info_.gameRules) {
+        gameRules_[rule] = value;
+        applyGameRule(rule, value);
+    }
     WorldSave saved;
     std::string error;
     if (!readWorldSave(savePath_, saved, *edits_, *registry_, error)) {
