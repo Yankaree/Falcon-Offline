@@ -322,7 +322,9 @@ BlockModels::~BlockModels() = default;
 // Pictures
 
 std::uint16_t BlockModels::layerFor(const std::string& texture) const {
-    std::string name = stripNamespace(texture);
+    std::string name = texture;
+    if (!name.empty() && name[0] == '~') name.erase(0, 1);  // (the see-through marker a model's own texture value carries, as in "~minecraft:block/glass")
+    name = stripNamespace(name);
     std::lock_guard<std::mutex> lock(textureMutex_);
     if (const auto it = layerOf_.find(name); it != layerOf_.end()) return it->second;
     if (layers_.size() >= 4000) return 0;
