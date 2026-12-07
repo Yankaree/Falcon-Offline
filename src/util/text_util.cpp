@@ -1,5 +1,7 @@
 #include "falcon/util/text_util.hpp"
 
+#include <cctype>
+
 namespace falcon {
 
 std::vector<char32_t> decodeUtf8(std::string_view s) {
@@ -118,6 +120,14 @@ std::string javaTrim(std::string_view s) {
     while (begin < end && static_cast<unsigned char>(s[begin]) <= 0x20) ++begin;
     while (end > begin && static_cast<unsigned char>(s[end - 1]) <= 0x20) --end;
     return std::string(s.substr(begin, end - begin));
+}
+
+std::string prettyName(std::string id) {
+    for (char& c : id) {
+        if (c == '_') c = ' ';
+    }
+    if (!id.empty()) id[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(id[0])));
+    return id;
 }
 
 }  // namespace falcon

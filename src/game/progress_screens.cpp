@@ -22,14 +22,6 @@ std::string translated(const Screen* /*unused*/, const std::string& value, const
     return value.empty() || value == key ? fallback : value;
 }
 
-std::string prettyName(std::string id) {
-    for (char& c : id) {
-        if (c == '_') c = ' ';
-    }
-    if (!id.empty()) id[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(id[0])));
-    return id;
-}
-
 std::string withCommas(std::int64_t n) {
     std::string digits = std::to_string(n < 0 ? -n : n);
     for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) digits.insert(static_cast<std::size_t>(i), ",");
@@ -348,31 +340,10 @@ void WorldOptionsScreen::addOptions() {
 void GameRulesScreen::addOptions() {
     GameSession* session = services_.session;
     if (session == nullptr) return;
-    std::vector<std::unique_ptr<Widget>> widgets;
-    for (const auto& [rule, fallback] : GameSession::knownGameRules()) {
-        const std::string label = prettyName(rule);
-        const std::string defaults = formatLanguageString(text("editGamerule.default"), {fallback});
-        if (fallback == "true" || fallback == "false") {
-            auto toggle = makeToggle(label, session->gameRuleValue(rule) == "true", kSmallWidth, [this, rule](bool on) {
-                if (services_.session != nullptr) services_.session->setGameRule(rule, on ? "true" : "false");
-            });
-            toggle->tooltip = defaults;
-            widgets.push_back(std::move(toggle));
-        } else {
-            const int value = std::atoi(session->gameRuleValue(rule).c_str()), base = std::atoi(fallback.c_str());
-            const int min = rule == "fire_spread_radius_around_player" ? -1 : 0, max = std::max({100, base * 2, value});
-            auto slider = makeIntSlider(min, max, std::clamp(value, min, max), kSmallWidth, [label](int n) { return label + ": " + std::to_string(n); }, [this, rule](int n) {
-                if (services_.session != nullptr) services_.session->setGameRule(rule, std::to_string(n));
-            });
-            slider->tooltip = defaults;
-            widgets.push_back(std::move(slider));
-        }
-    }
-    for (std::size_t i = 0; i < widgets.size(); i += 2) {
-        std::unique_ptr<Widget> second;
-        if (i + 1 < widgets.size()) second = std::move(widgets[i + 1]);
-        addPair(std::move(widgets[i]), std::move(second));
-    }
+    addGameRuleRows([session](const std::string& rule) { return session->gameRuleValue(rule); },
+                    [this](const std::string& rule, const std::string& value) {
+                        if (services_.session != nullptr) services_.session->setGameRule(rule, value);
+                    });
 }
 
 }  // namespace falcon

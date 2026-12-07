@@ -1,6 +1,7 @@
 // The commands of the game that Falcon can run: the typed text is parsed with the game's own command tree (command_tree.hpp), then the commands that mean something
 // in a world without a server are carried out. The ones that need what Falcon does not have (scoreboards, advancements, a day, weather, mobs ...) say so.
 #include "falcon/game/command_tree.hpp"
+#include "falcon/game/game_rules.hpp"
 #include "falcon/game/game_session.hpp"
 #include "falcon/game/item_names.hpp"
 #include "falcon/text/styled_text.hpp"
@@ -63,23 +64,7 @@ std::string decimals(double v) {
     return buf;
 }
 
-// The game rules the game has, with the values a new world starts with.
-const std::map<std::string, std::string>& gameRuleDefaults() {
-    static const std::map<std::string, std::string> rules = {
-        {"advance_time", "true"}, {"advance_weather", "true"}, {"allow_entering_nether_using_portals", "true"}, {"block_drops", "true"}, {"block_explosion_drop_decay", "true"},
-        {"command_block_output", "true"}, {"command_blocks_work", "true"}, {"drowning_damage", "true"}, {"elytra_movement_check", "true"}, {"ender_pearls_vanish_on_death", "true"},
-        {"entity_drops", "true"}, {"fall_damage", "true"}, {"fire_damage", "true"}, {"fire_spread_radius_around_player", "128"}, {"forgive_dead_players", "true"},
-        {"freeze_damage", "true"}, {"global_sound_events", "true"}, {"immediate_respawn", "false"}, {"keep_inventory", "false"}, {"lava_source_conversion", "false"},
-        {"limited_crafting", "false"}, {"locator_bar", "true"}, {"log_admin_commands", "true"}, {"max_block_modifications", "32768"}, {"max_command_forks", "65536"},
-        {"max_command_sequence_length", "65536"}, {"max_entity_cramming", "24"}, {"max_minecart_speed", "8"}, {"max_snow_accumulation_height", "1"}, {"mob_drops", "true"},
-        {"mob_explosion_drop_decay", "true"}, {"mob_griefing", "true"}, {"natural_health_regeneration", "true"}, {"player_movement_check", "true"},
-        {"players_nether_portal_creative_delay", "0"}, {"players_nether_portal_default_delay", "80"}, {"players_sleeping_percentage", "100"}, {"projectiles_can_break_blocks", "true"},
-        {"pvp", "true"}, {"raids", "true"}, {"random_tick_speed", "3"}, {"reduced_debug_info", "false"}, {"respawn_radius", "10"}, {"send_command_feedback", "true"},
-        {"show_advancement_messages", "true"}, {"show_death_messages", "true"}, {"spawn_mobs", "true"}, {"spawn_monsters", "true"}, {"spawn_patrols", "true"},
-        {"spawn_phantoms", "true"}, {"spawn_wandering_traders", "true"}, {"spawn_wardens", "true"}, {"spawner_blocks_work", "true"}, {"spectators_generate_chunks", "true"},
-        {"spread_vines", "true"}, {"tnt_explodes", "true"}, {"tnt_explosion_drop_decay", "false"}, {"universal_anger", "false"}, {"water_source_conversion", "true"}};
-    return rules;
-}
+// The game's game rules and their defaults live in game_rules.hpp: /gamerule, the Edit Game Rules screens and the level.dat of a new world all read them there.
 
 }  // namespace
 
@@ -596,10 +581,10 @@ void CommandRunner::gamerule() {
     for (const std::string& word : literals) {
         if (word != "gamerule") rule = stripNamespace(word);
     }
-    if (gameRuleDefaults().count(rule) == 0) return fail("Unknown game rule '" + rule + "'");
+    if (defaultGameRules().count(rule) == 0) return fail("Unknown game rule '" + rule + "'");
     const std::string* value = find("value");
     if (value == nullptr) {
-        const std::string now = s.gameRules_.count(rule) != 0 ? s.gameRules_.at(rule) : gameRuleDefaults().at(rule);
+        const std::string now = s.gameRules_.count(rule) != 0 ? s.gameRules_.at(rule) : defaultGameRules().at(rule);
         return say(tr("commands.gamerule.query", {rule, now}));
     }
     s.gameRules_[rule] = *value;
@@ -846,17 +831,17 @@ void GameSession::applyGameRule(const std::string& rule, const std::string& valu
     else if (rule == "fire_spread_radius_around_player" && physics_) physics_->setFireSpreadRadius(std::atoi(value.c_str()));
 }
 
-const std::map<std::string, std::string>& GameSession::knownGameRules() { return gameRuleDefaults(); }
+const std::map<std::string, std::string>& GameSession::knownGameRules() { return defaultGameRules(); }
 
 std::string GameSession::gameRuleValue(const std::string& rule) const {
     const auto it = gameRules_.find(rule);
     if (it != gameRules_.end()) return it->second;
-    const auto known = gameRuleDefaults().find(rule);
-    return known != gameRuleDefaults().end() ? known->second : std::string();
+    const auto known = defaultGameRules().find(rule);
+    return known != defaultGameRules().end() ? known->second : std::string();
 }
 
 void GameSession::setGameRule(const std::string& rule, const std::string& value) {
-    if (gameRuleDefaults().count(rule) == 0) return;
+    if (defaultGameRules().count(rule) == 0) return;
     gameRules_[rule] = value;
     applyGameRule(rule, value);
 }
@@ -875,7 +860,7 @@ bool GameSession::grantAdvancement(const std::string& id) {
 bool GameSession::gameRuleOn(const std::string& rule) const {
     const auto it = gameRules_.find(rule);
     if (it != gameRules_.end()) return it->second == "true";
-    return gameRuleDefaults().count(rule) != 0 && gameRuleDefaults().at(rule) == "true";
+    return defaultGameRules().count(rule) != 0 && defaultGameRules().at(rule) == "true";
 }
 
 void GameSession::runCommand(const std::string& text) {

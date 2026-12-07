@@ -26,6 +26,11 @@ namespace falcon {
 // java.lang.String.trim(): strips every leading/trailing char <= U+0020.
 [[nodiscard]] std::string javaTrim(std::string_view s);
 
+// An id from the game's data as a readable title: its underscores become spaces and its first letter is capitalised
+// ("fire_spread_radius_around_player" -> "Fire spread radius around player"). The game names a game rule or a statistic
+// this way when the language has no text for it.
+[[nodiscard]] std::string prettyName(std::string id);
+
 // Fills "%s" (and positional "%1$s") placeholders of a language string, like String.format.
 // "%%" is a literal percent sign. Missing arguments leave the placeholder empty.
 [[nodiscard]] std::string formatLanguageString(std::string_view pattern,

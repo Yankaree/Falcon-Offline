@@ -4,6 +4,7 @@
 #include "falcon/game/screen_services.hpp"
 #include "falcon/ui/list_screen.hpp"
 
+#include <functional>
 #include <string>
 
 namespace falcon {
@@ -26,6 +27,12 @@ protected:
                                                               int width = kSmallWidth);
     // "Narrator: Not Available": this client has no narrator, so the button is shown but inactive.
     [[nodiscard]] std::unique_ptr<CycleButton> makeNarratorButton();
+
+    // The rows of a game rules screen: a switch for a rule that is on or off, a slider for a number, each with the game's
+    // default under it. The rules are read through `get` and written through `set`, so the same rows serve the world being
+    // played (GameSession) and a world being made (Create New World's settings).
+    void addGameRuleRows(const std::function<std::string(const std::string&)>& get,
+                         const std::function<void(const std::string& rule, const std::string& value)>& set);
 
     ScreenServices& services_;
 };
