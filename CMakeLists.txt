@@ -517,6 +517,7 @@ add_library(falcon_core
     src/game/create_world_screen.cpp
     src/game/data_pack_screen.cpp
     src/game/edit_world_screen.cpp
+    src/game/falcon_extras_screen.cpp
     src/game/join_multiplayer_screen.cpp
     src/game/server_screens.cpp
     src/game/safety_screen.cpp

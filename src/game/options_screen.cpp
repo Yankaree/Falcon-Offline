@@ -1,6 +1,7 @@
 #include "falcon/game/options_screen.hpp"
 #include "falcon/util/log.hpp"
 
+#include "falcon/game/falcon_extras_screen.hpp"
 #include "falcon/game/language_screen.hpp"
 #include "falcon/game/menu_background.hpp"
 #include "falcon/game/options_screens.hpp"
@@ -13,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <iterator>
 #include <string_view>
 #include <unordered_map>
 
@@ -36,11 +38,13 @@ int javaRound(double v) { return static_cast<int>(std::floor(v + 0.5)); }
 
 struct GridEntry {
     const char* key;
-    const char* name;  // for the console note when pressed
+    const char* name;            // for the console note when pressed
+    const char* literal = nullptr;  // shown as it is, instead of the key's translation (Falcon's own buttons)
 };
 
-// Row-major, two buttons per row.
-constexpr GridEntry kGrid[10] = {
+// Row-major, two buttons per row. The game's ten buttons minus Telemetry & Data (this client sends none), with Credits &
+// Attribution replaced by Falcon Extras: the 2x5 grid keeps its geometry, and the cell the missing button leaves is empty.
+constexpr GridEntry kGrid[9] = {
     {"options.skinCustomisation", "skin customization"},
     {"options.sounds", "music & sounds"},
     {"options.video", "video settings"},
@@ -49,8 +53,7 @@ constexpr GridEntry kGrid[10] = {
     {"options.chat", "chat settings"},
     {"options.resourcepack", "resource packs"},
     {"options.accessibility", "accessibility settings"},
-    {"options.telemetry", "telemetry data"},
-    {"options.credits_and_attribution", "credits & attribution"},
+    {"falcon.extras", "falcon extras", "Falcon Extras"},
 };
 
 }  // namespace
@@ -143,15 +146,12 @@ void OptionsScreen::init() {
         {"options.chat", openScreen<ChatOptionsScreen>(navigator_, services_)},
         {"options.resourcepack", openScreen<PackSelectionScreen>(navigator_, services_)},
         {"options.accessibility", openScreen<AccessibilityOptionsScreen>(navigator_, services_)},
+        {"falcon.extras", openScreen<FalconExtrasScreen>(navigator_, services_)},
     };
-    for (std::size_t i = 0; i < l.grid.size(); ++i) {
-        const std::string_view key = kGrid[i].key;
-        if (key == "options.telemetry" || key == "options.credits_and_attribution") {
-            addLockedButton(text(kGrid[i].key), l.grid[i]);  // shown, with the padlock, but not usable
-            continue;
-        }
-        const auto opener = opens.find(key);
-        addButton(text(kGrid[i].key), l.grid[i], opener != opens.end() ? opener->second : stub(kGrid[i].name));
+    for (std::size_t i = 0; i < std::size(kGrid); ++i) {
+        const std::string label = kGrid[i].literal != nullptr ? kGrid[i].literal : text(kGrid[i].key);
+        const auto opener = opens.find(kGrid[i].key);
+        addButton(label, l.grid[i], opener != opens.end() ? opener->second : stub(kGrid[i].name));
     }
 
     // Done / Escape: back to the screen this was opened from.

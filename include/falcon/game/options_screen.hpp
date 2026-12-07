@@ -26,8 +26,9 @@ inline constexpr int kFovMax = 110;
 [[nodiscard]] double fovToSliderValue(int fov);
 [[nodiscard]] int sliderValueToFov(double sliderValue);
 
-// "Options" as opened from the main menu: field-of-view slider, the settings sub-screens and Done.
-// The sub-screen buttons are inert for now.
+// "Options" as opened from the main menu: field-of-view slider, the settings sub-screens and Done. The grid has the game's
+// ten cells but nine buttons: Telemetry & Data is not shown (this client sends none), and "Falcon Extras" takes the place of
+// Credits & Attribution.
 class OptionsScreen : public Screen {
 public:
     OptionsScreen(ScreenNavigator& navigator, ScreenServices& services);

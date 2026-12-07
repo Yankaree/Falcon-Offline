@@ -44,7 +44,7 @@ The helpers on `Screen`:
 | --- | --- |
 | `addButton(label, rect, onPress)` | a standard button |
 | `addIconButton(sprite, iconSize, rect, onPress)` | a square button showing a sprite |
-| `addLockedButton(label, rect)` | a padlocked, disabled button (Telemetry Data) |
+| `addLockedButton(label, rect)` | a padlocked, disabled button (the Realms button) |
 | `addLabel(text, x, y, rgb)` / `addCenteredLabel(text, centerX, y, rgb)` | white text with a shadow |
 | `addEditBox(rect, hint, maxLength)` | a text box with a grey hint |
 | `addCheckbox(label, x, y, checked, onChange)` | a tick box with its label to the right (the multiplayer warning) |
