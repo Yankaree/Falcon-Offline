@@ -593,4 +593,73 @@ void MobRenderer::renderPainting(const Matrix4f& viewProj, const std::array<doub
     gl::BindVertexArray(0);
 }
 
+// The flames a burning mob wears: the game draws them for every entity whose displayFireAnimation is set (EntityRenderDispatcher.submit, FlameFeatureRenderer). The entity is
+// scaled by its own width times 1.4 and the fire is laid on it in layers, each one quad in front of the mob and facing the camera, 1.4 tall in that scaled space; every layer
+// after the first is 0.45 higher, a tenth narrower, 0.03 nearer in, and takes the other of the game's two fire pictures (the pair whose alternation is what makes fire flicker).
+// The layers stop when the entity's own height runs out: a chicken wears two, a zombie five. The quads face the camera because the game turns the fan by the camera's own
+// orientation; here it is turned towards the camera's position, which is the same thing seen from a player's eyes.
+void MobRenderer::renderFlame(const Matrix4f& viewProj, const std::array<double, 3>& cam, const std::array<double, 3>& position, float width, float height, long long worldTick,
+                              const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange, const std::array<float, 2>& envFog) {
+    if (width <= 0.0f || height <= 0.0f) return;
+    if (!fireTried_) {  // (each is a strip of 32 pictures, one above the other, as the game's own animation of it says)
+        fireTried_ = true;
+        for (int i = 0; i < 2; ++i) {
+            const auto bytes = resources_->readBytes(ResourceLocation("minecraft", "textures/block/fire_" + std::to_string(i) + ".png"));
+            const auto image = bytes ? decodePng(*bytes) : std::nullopt;
+            if (image && !image->empty()) fireTextures_[static_cast<std::size_t>(i)] = std::make_unique<Texture2D>(*image, FilterMode::Nearest);
+        }
+    }
+    const Texture2D* const pictures[2] = {fireTextures_[0].get(), fireTextures_[1].get()};
+    if (pictures[0] == nullptr || pictures[1] == nullptr) return;
+    const double scale = static_cast<double>(width) * 1.4;
+    // The game puts the fan where the entity stands, scaled and then turned about Y by the camera: its own +z ends up pointing at the viewer.
+    const Xf place = mul(translation({position[0] - cam[0], position[1] - cam[1], position[2] - cam[2]}), rotY(std::atan2(cam[0] - position[0], cam[2] - position[2])));
+    std::vector<Vertex> vertices[2];
+    double left = static_cast<double>(height) / scale, half = 0.5, lift = 0.0, near = 1.4;
+    for (int layer = 0; left > 0.0; ++layer) {
+        const std::size_t which = static_cast<std::size_t>((layer / 2) % 2);
+        const Texture2D& picture = *pictures[which];
+        const int frames = std::max(1, picture.height() / picture.width());
+        // The file's own animation plays the sixteenth picture first; one picture a tick, the same for every burning mob (the game animates the texture once for all of them).
+        const int frame = static_cast<int>(((worldTick + 16) % frames + frames) % frames);
+        float u0 = 0.0f, u1 = 1.0f;
+        if (which == 0) std::swap(u0, u1);  // (that copy of the picture is mirrored)
+        const float v0 = static_cast<float>(frame) / static_cast<float>(frames), v1 = static_cast<float>(frame + 1) / static_cast<float>(frames);
+        const double corner[4][3] = {{-half, -lift, near}, {half, -lift, near}, {half, 1.4 - lift, near}, {-half, 1.4 - lift, near}};
+        const float us[4] = {u1, u0, u0, u1}, vs[4] = {v1, v1, v0, v0};
+        Vertex v[4];
+        for (int i = 0; i < 4; ++i) {
+            const V3 p = apply(place, {corner[i][0] * scale, corner[i][1] * scale, corner[i][2] * scale});
+            v[i] = {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z), us[i], vs[i], 1.0f};
+        }
+        vertices[which].insert(vertices[which].end(), {v[0], v[1], v[2], v[0], v[2], v[3]});
+        left -= 0.45;
+        lift -= 0.45;
+        half *= 0.9;
+        near -= 0.03;
+    }
+    if (vertices[0].empty() && vertices[1].empty()) return;
+    gl::Enable(gl::DEPTH_TEST);
+    gl::Disable(gl::CULL_FACE);
+    gl::Disable(gl::BLEND);
+    shader_.use();
+    gl::UniformMatrix4fv(uProj_, 1, 0, viewProj.m.data());
+    gl::Uniform3f(uLight_, 1.0f, 1.0f, 1.0f);  // (the game draws the flames at full brightness, whatever light the mob stands in)
+    gl::Uniform1i(uSkin_, 0);
+    gl::Uniform3f(uTint_, 1.0f, 1.0f, 1.0f);
+    gl::Uniform1f(uHurt_, 0.0f);
+    if (uFogColor_ >= 0) gl::Uniform3f(uFogColor_, fogColor[0], fogColor[1], fogColor[2]);
+    if (uFogRange_ >= 0) gl::Uniform2f(uFogRange_, fogRange[0], fogRange[1]);
+    if (uEnvFog_ >= 0) gl::Uniform2f(uEnvFog_, envFog[0], envFog[1]);
+    gl::BindVertexArray(vao_);
+    gl::BindBuffer(gl::ARRAY_BUFFER, vbo_);
+    for (std::size_t i = 0; i < 2; ++i) {
+        if (vertices[i].empty()) continue;
+        pictures[i]->bind(0);
+        gl::BufferData(gl::ARRAY_BUFFER, static_cast<gl::GLsizeiptr>(vertices[i].size() * sizeof(Vertex)), vertices[i].data(), gl::STREAM_DRAW);
+        gl::DrawArrays(gl::TRIANGLES, 0, static_cast<gl::GLsizei>(vertices[i].size()));
+    }
+    gl::BindVertexArray(0);
+}
+
 }  // namespace falcon

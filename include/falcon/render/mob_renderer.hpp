@@ -71,6 +71,11 @@ public:
     // A painting: the picture ("kebab": textures/painting/kebab.png) on a square of widthBlocks x heightBlocks, its middle at `position`, facing `yaw` (0 is south).
     void renderPainting(const Matrix4f& viewProj, const std::array<double, 3>& cam, const std::string& name, int widthBlocks, int heightBlocks, const std::array<double, 3>& position, float yaw,
                         const std::array<float, 3>& light);
+    // The flames a burning mob wears (FlameFeatureRenderer): a fan of the game's own fire pictures in front of it and facing the camera, one layer above the last, each a little
+    // narrower and a little nearer. `position` is the mob's feet and `width`/`height` its box; `worldTick` plays the fire animation, which is the same for every burning mob.
+    // Nothing is drawn when the game's fire pictures are missing.
+    void renderFlame(const Matrix4f& viewProj, const std::array<double, 3>& cam, const std::array<double, 3>& position, float width, float height, long long worldTick,
+                     const std::array<float, 3>& fogColor, const std::array<float, 2>& fogRange, const std::array<float, 2>& envFog);
 
 private:
     MobRenderer() = default;
@@ -100,6 +105,8 @@ private:
     void loadFrame(FrameModel& frame, bool glow);
     FrameModel plainFrame_, glowFrame_;
     std::map<std::string, std::unique_ptr<Texture2D>> paintingTextures_;  // by file name; null for one the game does not have
+    std::array<std::unique_ptr<Texture2D>, 2> fireTextures_;              // the game's two fire pictures (block/fire_0 and block/fire_1): the flames of a burning mob
+    bool fireTried_ = false;
     ShaderProgram shader_;
     gl::GLint uProj_ = -1, uLight_ = -1, uSkin_ = -1, uTint_ = -1, uHurt_ = -1;
     gl::GLint uFogColor_ = -1, uFogRange_ = -1, uEnvFog_ = -1;

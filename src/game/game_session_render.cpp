@@ -76,6 +76,10 @@ void GameSession::renderLocalMobs(const std::array<double, 3>& camPos) {
         renderer_.lightAtWithCarried(static_cast<int>(std::floor(pose.position[0])), static_cast<int>(std::floor(pose.position[1] + 1.0)), static_cast<int>(std::floor(pose.position[2])), sky, block);
         pose.light = entityLightColor(sky, block, static_cast<float>(services_.options.gamma));
         mobs_->render(viewProj, camPos, m.species->id, pose, mobFogColor, mobFogRange, envFog);
+        // A mob that is on fire wears the game's flames (EntityRenderDispatcher draws them for every entity that is burning, whatever set it alight: the sun, lava or a blow).
+        if (m.burn > 0 && !m.dead()) {
+            mobs_->renderFlame(viewProj, camPos, pose.position, m.width, m.height, static_cast<long long>(playerAgeTicks_ + partialTick_), mobFogColor, mobFogRange, envFog);
+        }
     }
     std::vector<ItemEntity> fireballs;  // (a fireball is drawn as the item of the fire charge, a sprite: the game has a model of its own)
     for (const Projectile& p : mobSim_->projectiles()) {
