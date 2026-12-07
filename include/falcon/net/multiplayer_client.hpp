@@ -64,6 +64,7 @@ struct RemotePlayer {
     // the one the game assigns: Entity's eight (0-7), then Display's fifteen (8-22), then TextDisplay's five (23-27).
     bool textDisplay = false;
     std::array<float, 3> dispTranslation{0.0f, 0.0f, 0.0f}, dispScale{1.0f, 1.0f, 1.0f};
+    int displayPosRotDuration = 0;  // the ticks a teleport of it is spread over (0: it is there at once, as a hologram is)
     StyledText displayText;
     int displayLineWidth = 200;
     int displayBackground = 0x40000000;

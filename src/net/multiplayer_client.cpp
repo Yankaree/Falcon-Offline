@@ -994,6 +994,11 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                 if (index == 0xFF || !r.ok) break;
                 const int serializer = r.varint();
                 if (who != nullptr && who->textDisplay) {  // Display and TextDisplay: the transform, the text and how it is drawn
+                    if (serializer == 1 && index == 10) {  // Display.posRotInterpolationDuration: the ticks a move of it is spread over
+                        const int value = r.varint();
+                        if (r.ok) who->displayPosRotDuration = value;
+                        continue;
+                    }
                     if (serializer == 5 && index == 23) {
                         who->displayText = readComponent(r);
                         continue;
@@ -1081,9 +1086,12 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
             if (h.chat) h.chat(text, false);
             break;
         }
-        case 66: {  // player_chat (the signature parts are skipped; the text is the message)
+        // player_chat: who said what. ClientboundPlayerChatPacket in 26.3 is (globalIndex, sender, index, signature, body, unsignedContent, filterMask,
+        // chatType); the last two are past what is read here. The signature parts are skipped: a plugin's rewritten text, when there is one, is what is shown.
+        case 66: {
+            r.varint();  // globalIndex: the count of chat messages since joining, which the game checks in order
             const Uuid sender = r.uuid();
-            r.varint();
+            r.varint();  // index: where this message sits in its sender's chain (the signature covers that position)
             if (r.boolean()) {  // a signed message: it counts as seen, and the server hears of it in the next message or, after sixty-four, on its own (ServerboundChatAckPacket)
                 MessageSignature signature{};
                 for (std::uint8_t& b : signature) b = static_cast<std::uint8_t>(r.u8());
@@ -1093,13 +1101,27 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                     connection_.send(6, ack.data);
                 }
             }
+            // SignedMessageBody.Packed: the text, when it was said, the salt, and one packed signature for each message seen since
             const std::string content = r.string();
+            r.i64();  // the time it was sent (epoch milliseconds)
+            r.i64();  // the salt
+            const int seen = r.varint();
+            for (int i = 0; i < seen && r.ok; ++i) {
+                if (r.varint() == -1) r.skip(256);  // (id -1: the whole signature follows instead of a number in the cache)
+            }
             StyledText line;
-            const TabEntry* who = tabEntry(sender);
-            line.push_back(TextSpan{"<"});
-            for (TextSpan& span : decoratedName(sender)) line.push_back(std::move(span));
-            if (who == nullptr) line.push_back(TextSpan{"?"});
-            line.push_back(TextSpan{"> " + content});
+            if (r.boolean() && r.ok) {  // unsignedContent: the server rewrote the message (a plugin's chat format); that is the line
+                line = readComponent(r);
+            } else {
+                const TabEntry* who = tabEntry(sender);
+                line.push_back(TextSpan{"<"});
+                for (TextSpan& span : decoratedName(sender)) line.push_back(std::move(span));
+                if (who == nullptr) {  // (the server has not listed them: our own name is the one we know)
+                    const bool self = sender == selfId_;
+                    line.push_back(TextSpan{self ? username_ : std::string("?")});
+                }
+                line.push_back(TextSpan{"> " + content});
+            }
             if (r.ok && h.chat) h.chat(line, false);
             break;
         }
@@ -1419,7 +1441,18 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                 it->second.sz = m.z;
                 it->second.syaw = m.yaw;
                 it->second.spitch = m.pitch;
-                it->second.lerpSteps = 3;
+                if (it->second.textDisplay) {  // a display entity moves over the duration the server gave it, or is there at once
+                    it->second.lerpSteps = it->second.displayPosRotDuration;
+                    if (it->second.lerpSteps <= 0) {
+                        it->second.x = it->second.xo = m.x;
+                        it->second.y = it->second.yo = m.y;
+                        it->second.z = it->second.zo = m.z;
+                        it->second.yaw = it->second.yawO = m.yaw;
+                        it->second.pitch = it->second.pitchO = m.pitch;
+                    }
+                } else {
+                    it->second.lerpSteps = 3;
+                }
                 if (projectilePhysics_.count(it->second.type) != 0) {
                     it->second.x = m.x;
                     it->second.y = m.y;
@@ -1464,7 +1497,18 @@ void MultiplayerClient::handlePlay(const Packet& p, RemoteHandler& h) {
                 e.sz = m.z;
                 e.syaw = m.yaw;
                 e.spitch = m.pitch;
-                e.lerpSteps = 3;
+                if (e.textDisplay) {  // (a display entity: over its own duration, or there at once when that is zero)
+                    e.lerpSteps = e.displayPosRotDuration;
+                    if (e.lerpSteps <= 0) {
+                        e.x = e.xo = m.x;
+                        e.y = e.yo = m.y;
+                        e.z = e.zo = m.z;
+                        e.yaw = e.yawO = m.yaw;
+                        e.pitch = e.pitchO = m.pitch;
+                    }
+                } else {
+                    e.lerpSteps = 3;
+                }
                 e.onGround = onGround;
                 if (projectilePhysics_.count(e.type) != 0) {
                     e.x = m.x;
