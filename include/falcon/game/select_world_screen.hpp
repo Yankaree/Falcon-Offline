@@ -55,6 +55,7 @@ private:
     [[nodiscard]] const LevelSummary* selectedSummary() const;
     void joinSelected();
     void deleteSelected();
+    void editSelected();
     // Opens Create New World; when a world was made the list is read again and that world is selected.
     void openCreateWorld();
     void notImplemented(const char* what) const;

@@ -1,4 +1,4 @@
-﻿#include "falcon/world/new_world.hpp"
+#include "falcon/world/new_world.hpp"
 
 #include "falcon/game/game_rules.hpp"
 #include "falcon/util/text_util.hpp"
@@ -232,8 +232,55 @@ bool createWorldFolder(const fs::path& savesDir, const std::string& folder, cons
     };
     const std::vector<unsigned char> levelDat = gzipStored(serializeNbt(buildLevelDat(settings, seed, nowMillis)));
     if (!writeFile(dir / "level.dat", levelDat)) return fail("level.dat");
-    // session.lock holds writeUTF("â˜ƒ") (the snowman), as the game writes it.
+    // session.lock holds writeUTF("☃") (the snowman), as the game writes it.
     if (!writeFile(dir / "session.lock", {0x00, 0x03, 0xE2, 0x98, 0x83})) return fail("session.lock");
+    return true;
+}
+
+// Edit World's Save: LevelStorageAccess.renameLevel, which renames the world's folder when the name makes a different
+// one and then writes the name itself into level.dat. A folder that name already wants is refused, as the game refuses it.
+bool renameWorld(const fs::path& savesDir, const std::string& folder, const std::string& newName, std::string& newFolder,
+                 std::string& error) {
+    newFolder = folder;
+    const std::string safe = sanitizeName(newName);
+    if (safe != folder) {
+        const fs::path target = safe.empty() ? savesDir : savesDir / pathFromUtf8(safe);
+        std::error_code ec;
+        if (fs::exists(target, ec)) {
+            error = "the world folder " + safe + " is already there";
+            return false;
+        }
+        fs::rename(savesDir / pathFromUtf8(folder), target, ec);
+        if (ec) {
+            error = "could not rename the world folder: " + ec.message();
+            return false;
+        }
+        newFolder = safe;
+    }
+
+    // The name as typed, in level.dat's Data.LevelName (the folder stays as the file system made it).
+    const fs::path levelDat = savesDir / pathFromUtf8(newFolder) / "level.dat";
+    std::ifstream in(levelDat, std::ios::binary);
+    if (!in) {
+        error = "level.dat cannot be read";
+        return false;
+    }
+    const std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    NbtTag root = parseNbt(bytes).value_or(NbtTag::compound());
+    NbtTag* data = nullptr;
+    for (auto& [key, value] : root.fields) {
+        if (key == "Data") data = &value;
+    }
+    if (data == nullptr) {
+        error = "level.dat has no Data";
+        return false;
+    }
+    data->put("LevelName", NbtTag::ofString(newName));
+    if (!writeFile(levelDat, gzipStored(serializeNbt(root)))) {
+        error = "level.dat cannot be written";
+        return false;
+    }
     return true;
 }
 

@@ -2,6 +2,7 @@
 #include "falcon/util/log.hpp"
 
 #include "falcon/game/create_world_screen.hpp"
+#include "falcon/game/edit_world_screen.hpp"
 #include "falcon/ui/confirm_screen.hpp"
 #include "falcon/game/menu_background.hpp"
 #include "falcon/util/text_util.hpp"
@@ -330,6 +331,16 @@ void SelectWorldScreen::joinSelected() {
         }));
 }
 
+void SelectWorldScreen::editSelected() {
+    const LevelSummary* s = selectedSummary();
+    if (s == nullptr || !s->canEdit()) return;
+    const std::string id = s->id;
+    navigator_.push(std::make_unique<EditWorldScreen>(navigator_, services_, id, [this](const std::string& folder) {
+        selectAfterScan_ = folder;  // (the world may have a new folder name: read the list again and keep it selected)
+        startScan();
+    }));
+}
+
 void SelectWorldScreen::deleteSelected() {
     const LevelSummary* s = selectedSummary();
     if (s == nullptr || !s->canDelete()) return;
@@ -364,7 +375,7 @@ void SelectWorldScreen::init() {
 
     play_ = &addButton(text("selectWorld.select"), l.play, [this] { joinSelected(); });
     addButton(text("selectWorld.create"), l.create, [this] { openCreateWorld(); });
-    edit_ = &addButton(text("selectWorld.edit"), l.edit, [this] { notImplemented("edit world"); });
+    edit_ = &addButton(text("selectWorld.edit"), l.edit, [this] { editSelected(); });
     delete_ = &addButton(text("selectWorld.delete"), l.remove, [this] { deleteSelected(); });
     recreate_ = &addButton(text("selectWorld.recreate"), l.recreate, [this] { notImplemented("re-create world"); });
     addButton(text("gui.back"), l.back, [this] { onClose(); });

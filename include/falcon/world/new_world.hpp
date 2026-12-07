@@ -71,4 +71,10 @@ struct NewWorldSettings {
                                      const NewWorldSettings& settings, std::int64_t seed, std::int64_t nowMillis,
                                      std::string& error);
 
+// Renames a world the way Edit World does (LevelStorageAccess.renameLevel): when the new name makes a different folder
+// the folder is renamed too (a folder that name already has is refused, `error` says why), and the name as typed is
+// written into level.dat. `newFolder` is the folder the world is in afterwards (the old one when it did not move).
+[[nodiscard]] bool renameWorld(const std::filesystem::path& savesDir, const std::string& folder, const std::string& newName,
+                               std::string& newFolder, std::string& error);
+
 }  // namespace falcon
