@@ -107,60 +107,126 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     gl::DrawArrays(gl::TRIANGLES, 0, 3);
     }
 
-    // The clouds: the game's own cloud picture (CloudRenderer), 256 cells of 12 blocks, wrapped every 3072, laid 192 blocks up and drifting 0.6 blocks a second.
-    // "Fancy" adds the layer the game draws under the top of its clouds, so they have a thickness; "Fast" is the one layer. They are drawn over the sky and
+    // The clouds: the game's own cloud picture read as cells (CloudRenderer), each 12 by 4 by 12 blocks, laid 192 blocks up and drifting 0.6 blocks a
+    // second. A cell shows the top or bottom face the camera can see and the side faces that look at it, shaded as the game shades them (top 1,
+    // bottom 0.7, north and south 0.8, west and east 0.9); "Fast" draws one flat face a cell, the colour of a top. They are drawn over the sky and
     // under the terrain and the LODs, which are drawn over them wherever they are nearer, so a mountain cuts them off.
     //
-    // The game's cloud pipeline takes the level's own fog, and that is what keeps them from ending at a line: fogging them out to their own 128-chunk distance
-    // left them at full brightness long after the projection's far plane had cut the plane off at the edge of the render distance, a straight line across the sky.
+    // The game keeps its cloud mesh in a buffer and only rebuilds it when the camera's cell changes; this client builds the cells out to the Cloud
+    // Distance option each frame, capped at 64 chunks so that the CPU cost stays small (the alpha fade hides the shorter reach).
     std::vector<IrisCloudVertex> packCloudVertices;
+    bool cloudCellsBegun = false;  // (the cell quads are put in the sprite buffer now and drawn below, once the depths of the world are known)
     if (cloudsOn_ && cloudTexture_.id() != 0) {
         const float worldFogEnd = static_cast<float>(drawRadius(renderDistance)) * 16.0f;
-        const float fogStart = underwater_ ? waterFogStart_ : std::min(envFogStart_, worldFogEnd * 0.6f);
         const float fogEnd = underwater_ ? waterFogEnd_ : std::min(envFogEnd_, worldFogEnd);
-        const std::array<float, 2> cloudFog = {fogStart, fogEnd};
-        // CloudRenderer.prepare: cells out to the Cloud Distance option, but never past the fog, where nothing can be seen anyway.
-        const float reach = std::max(64.0f, std::min(static_cast<float>(cloudDistance_) * 16.0f, fogEnd + 16.0f));
         const float y = 192.0f - static_cast<float>(camera.y);  // (cloudHeight: the game's cloud level, made camera-relative like every sprite)
         const float period = 3072.0f;
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        const float shift = std::fmod(static_cast<float>(seconds) * 0.6f, period);  // (0.6 blocks a second, the game's drift)
         const auto fog = underwater_ ? std::array<float, 3>{waterFogColor_[0], waterFogColor_[1], waterFogColor_[2]}
                                      : std::array<float, 3>{skyState_.horizon[0], skyState_.horizon[1], skyState_.horizon[2]};
-        // A pack with gbuffers_clouds draws the same cloud quads itself (this is where its clouds,
-        // shadows and fog come from); a pack without one, and the game with no pack, uses the sprites.
+        // A pack with gbuffers_clouds draws the cloud quads itself (this is where its clouds, shadows and fog come from); the game with no pack draws
+        // the cells.
         const bool packClouds = iris_ != nullptr && iris_->cloudsActive();
-        if (!packClouds) sprites_.begin(viewProj, fog, cloudFog, cloudTexture_, nullptr, lightmapTex_);
-        const auto pushCloud = [&](const std::array<float, 3>& p0, const std::array<float, 3>& p1, const std::array<float, 3>& p2,
-                                   const std::array<float, 3>& p3, float u0, float v0, float u1, float v1,
-                                   const std::array<float, 3>& tint, const std::array<float, 3>& normal) {
-            const IrisCloudVertex quad[4] = {
-                {{p0[0], p0[1], p0[2]}, {u0, v0}, {normal[0], normal[1], normal[2]}, {tint[0], tint[1], tint[2], 0.85f}, {1.0f, 1.0f}},
-                {{p1[0], p1[1], p1[2]}, {u1, v0}, {normal[0], normal[1], normal[2]}, {tint[0], tint[1], tint[2], 0.85f}, {1.0f, 1.0f}},
-                {{p2[0], p2[1], p2[2]}, {u1, v1}, {normal[0], normal[1], normal[2]}, {tint[0], tint[1], tint[2], 0.85f}, {1.0f, 1.0f}},
-                {{p3[0], p3[1], p3[2]}, {u0, v1}, {normal[0], normal[1], normal[2]}, {tint[0], tint[1], tint[2], 0.85f}, {1.0f, 1.0f}},
+        if (packClouds) {
+            const float reach = std::max(64.0f, std::min(static_cast<float>(cloudDistance_) * 16.0f, fogEnd + 16.0f));
+            const float shift = std::fmod(static_cast<float>(seconds) * 0.6f, period);  // (0.6 blocks a second, the game's drift)
+            const auto pushCloud = [&](const std::array<float, 3>& p0, const std::array<float, 3>& p1, const std::array<float, 3>& p2,
+                                       const std::array<float, 3>& p3, float u0, float v0, float u1, float v1,
+                                       const std::array<float, 3>& tint, const std::array<float, 3>& normal) {
+                const IrisCloudVertex quad[4] = {
+                    {{p0[0], p0[1], p0[2]}, {u0, v0}, {normal[0], normal[1], normal[2]}, {tint[0], tint[1], tint[2], 0.85f}, {1.0f, 1.0f}},
+                    {{p1[0], p1[1], p1[2]}, {u1, v0}, {normal[0], normal[1], normal[2]}, {tint[0], tint[1], tint[2], 0.85f}, {1.0f, 1.0f}},
+                    {{p2[0], p2[1], p2[2]}, {u1, v1}, {normal[0], normal[1], normal[2]}, {tint[0], tint[1], tint[2], 0.85f}, {1.0f, 1.0f}},
+                    {{p3[0], p3[1], p3[2]}, {u0, v1}, {normal[0], normal[1], normal[2]}, {tint[0], tint[1], tint[2], 0.85f}, {1.0f, 1.0f}},
+                };
+                for (const int corner : {0, 1, 2, 0, 2, 3}) packCloudVertices.push_back(quad[corner]);
             };
-            for (const int corner : {0, 1, 2, 0, 2, 3}) packCloudVertices.push_back(quad[corner]);
-        };
-        const float cx = static_cast<float>(camera.x), cz = static_cast<float>(camera.z);
-        const float x0 = camera.x - reach, x1 = camera.x + reach, z0 = camera.z - reach, z1 = camera.z + reach;
-        for (float x = std::floor((x0 - shift) / period) * period + shift; x < x1; x += period) {
-            for (float z = std::floor(z0 / period) * period; z < z1; z += period) {
-                const float wax = std::max(x, x0), wbx = std::min(x + period, x1);
-                const float waz = std::max(z, z0), wbz = std::min(z + period, z1);
-                const float ua = (wax - x) / period, ub = (wbx - x) / period;
-                const float va = (waz - z) / period, vb = (wbz - z) / period;
-                const float xa = wax - cx, xb = wbx - cx, za = waz - cz, zb = wbz - cz;
-                if (packClouds) {
+            const float cx = static_cast<float>(camera.x), cz = static_cast<float>(camera.z);
+            const float x0 = camera.x - reach, x1 = camera.x + reach, z0 = camera.z - reach, z1 = camera.z + reach;
+            for (float x = std::floor((x0 - shift) / period) * period + shift; x < x1; x += period) {
+                for (float z = std::floor(z0 / period) * period; z < z1; z += period) {
+                    const float wax = std::max(x, x0), wbx = std::min(x + period, x1);
+                    const float waz = std::max(z, z0), wbz = std::min(z + period, z1);
+                    const float ua = (wax - x) / period, ub = (wbx - x) / period;
+                    const float va = (waz - z) / period, vb = (wbz - z) / period;
+                    const float xa = wax - cx, xb = wbx - cx, za = waz - cz, zb = wbz - cz;
                     pushCloud({xa, y, za}, {xa, y, zb}, {xb, y, zb}, {xb, y, za}, ua, va, ub, vb, {1.0f, 1.0f, 1.0f}, {0.0f, 1.0f, 0.0f});
                     if (cloudsThick_) pushCloud({xa, y - 4.0f, za}, {xb, y - 4.0f, za}, {xb, y - 4.0f, zb}, {xa, y - 4.0f, zb}, ua, va, ub, vb, {0.82f, 0.82f, 0.86f}, {0.0f, -1.0f, 0.0f});
-                } else {
-                    sprites_.quad({xa, y, za}, {xa, y, zb}, {xb, y, zb}, {xb, y, za}, ua, va, ub, vb, {1.0f, 1.0f, 1.0f}, 0.85f);
-                    if (cloudsThick_) sprites_.quad({xa, y - 4.0f, za}, {xb, y - 4.0f, za}, {xb, y - 4.0f, zb}, {xa, y - 4.0f, zb}, ua, va, ub, vb, {0.82f, 0.82f, 0.86f}, 0.85f);
+                }
+            }
+        } else if (cloudPlain_.id() != 0 && !cloudCells_.empty() && cloudMapWidth_ > 0 && cloudMapHeight_ > 0) {
+            // CloudRenderer.prepare: the grid has drifted, and is wound into the map; its corner follows the camera. The cells are the circle of
+            // Cloud Distance around the camera's cell.
+            const int chunks = std::clamp(cloudDistance_, 2, 64);
+            const int radius = static_cast<int>(std::ceil(static_cast<double>(chunks) * 16.0 / 12.0));
+            const int w = cloudMapWidth_, h = cloudMapHeight_;
+            const double periodX = static_cast<double>(w) * 12.0, periodZ = static_cast<double>(h) * 12.0;
+            double gx = static_cast<double>(camera.x) + std::fmod(seconds * 0.6, periodX);
+            gx -= std::floor(gx / periodX) * periodX;
+            double gz = static_cast<double>(camera.z) + 3.96;  // (CloudRenderer's own offset: the grid's corner does not sit on the camera)
+            gz -= std::floor(gz / periodZ) * periodZ;
+            const int cellX = static_cast<int>(std::floor(gx / 12.0));
+            const int cellZ = static_cast<int>(std::floor(gz / 12.0));
+            const float offX = static_cast<float>(gx - static_cast<double>(cellX) * 12.0);
+            const float offZ = static_cast<float>(gz - static_cast<double>(cellZ) * 12.0);
+            const float cloudY = 192.0f - static_cast<float>(camera.y);
+            const bool belowClouds = cloudY > 0.0f;          // (the camera under the layer: its undersides show)
+            const bool aboveClouds = cloudY + 4.0f < 0.0f;   // (over it: its tops)
+            const float fogOut = static_cast<float>(radius) * 12.0f;
+            const auto cloudAt = [&](int x, int z) {
+                const int mx = ((x % w) + w) % w, mz = ((z % h) + h) % h;
+                return cloudCells_[static_cast<std::size_t>(mz) * static_cast<std::size_t>(w) + static_cast<std::size_t>(mx)] != 0;
+            };
+            // The corners of each face in a cell's own space (CloudRenderer's vertex table), and the game's shade for it.
+            static constexpr float kFaces[6][4][3] = {
+                {{1, 0, 0}, {1, 0, 1}, {0, 0, 1}, {0, 0, 0}},  // down
+                {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}},  // up
+                {{0, 0, 0}, {0, 1, 0}, {1, 1, 0}, {1, 0, 0}},  // north
+                {{1, 0, 1}, {1, 1, 1}, {0, 1, 1}, {0, 0, 1}},  // south
+                {{0, 0, 1}, {0, 1, 1}, {0, 1, 0}, {0, 0, 0}},  // west
+                {{1, 0, 0}, {1, 1, 0}, {1, 1, 1}, {1, 0, 1}},  // east
+            };
+            static constexpr float kShade[6] = {0.7f, 1.0f, 0.8f, 0.8f, 0.9f, 0.9f};
+            sprites_.begin(viewProj, fog, {1.0e9f, 1.0e9f + 1.0f}, cloudPlain_, nullptr, lightmapTex_);  // (the fade is in the alpha of each face, not the colour)
+            cloudCellsBegun = true;
+            const auto cell = [&](int rx, int rz) {
+                if (!cloudAt(cellX + rx, cellZ + rz)) return;
+                const float ox = static_cast<float>(rx) * 12.0f - offX;
+                const float oz = static_cast<float>(rz) * 12.0f - offZ;
+                const float dy = cloudY + 2.0f;
+                const float alpha = 1.0f - std::clamp(std::sqrt(ox * ox + dy * dy + oz * oz) / fogOut, 0.0f, 1.0f);
+                if (alpha < 0.02f) return;
+                const auto face = [&](int dir, float shade) {
+                    std::array<std::array<float, 3>, 4> p;
+                    for (int i = 0; i < 4; ++i) p[static_cast<std::size_t>(i)] = {ox + kFaces[dir][i][0] * 12.0f, cloudY + kFaces[dir][i][1] * 4.0f, oz + kFaces[dir][i][2] * 12.0f};
+                    sprites_.quad(p[0], p[1], p[2], p[3], 0.0f, 0.0f, 1.0f, 1.0f, {shade, shade, shade}, alpha);
+                };
+                if (!cloudsThick_) {  // "Fast": one flat face a cell, seen from below (a down face is culled from above)
+                    if (!aboveClouds) face(0, 1.0f);
+                    return;
+                }
+                if (!belowClouds) face(1, kShade[1]);
+                if (!aboveClouds) face(0, kShade[0]);
+                const bool north = !cloudAt(cellX + rx, cellZ + rz - 1), south = !cloudAt(cellX + rx, cellZ + rz + 1);
+                const bool west = !cloudAt(cellX + rx - 1, cellZ + rz), east = !cloudAt(cellX + rx + 1, cellZ + rz);
+                if (north && rz > 0) face(2, kShade[2]);
+                if (south && rz < 0) face(3, kShade[3]);
+                if (west && rx > 0) face(4, kShade[4]);
+                if (east && rx < 0) face(5, kShade[5]);
+                if (std::abs(rx) <= 1 && std::abs(rz) <= 1) {
+                    for (int dir = 0; dir < 6; ++dir) face(dir, kShade[dir]);  // (the camera is in this cell: its inside faces show)
+                }
+            };
+            for (int i = 0; i <= 2 * radius; ++i) {
+                for (int j = -i; j <= i; ++j) {
+                    const int k = i - std::abs(j);
+                    if (k < 0 || k > radius) continue;
+                    if (j * j + k * k > radius * radius) continue;
+                    if (k != 0) cell(j, -k);
+                    cell(j, k);
                 }
             }
         }
-        if (!packClouds) sprites_.end();
     }
 
     // The levels of detail beyond the loaded chunks, in a pass of their own; then the depth is cleared, so the chunks are drawn over them whatever the LODs predicted.
@@ -175,6 +241,14 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
                      chunkCircleReady(zoomReach_ > 0 ? renderDistance + 2 : renderDistance));
         gl::DepthMask(1);
         gl::Clear(gl::DEPTH_BUFFER_BIT);
+    }
+
+    // The cloud cells, now that what is already drawn is at its own distance: they are tested against it (a mountain in front of them cuts them off) and write depth
+    // themselves, so the terrain drawn below does not paint over the ones that are nearer than it.
+    if (cloudCellsBegun) {
+        gl::Enable(gl::DEPTH_TEST);
+        gl::DepthFunc(gl::LEQUAL);
+        sprites_.end(true);
     }
 
     // The blocks. The state is a lambda because the entities are drawn between the opaque and the see-through blocks (the game's

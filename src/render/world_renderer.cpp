@@ -343,9 +343,23 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
     celestialImage_ = makeCelestialAtlas(models.resources());
     celestial_ = Texture2D(celestialImage_, FilterMode::Nearest);
     sprites_.init();
-    // The game's own cloud picture: 256 by 256 texels, 12 blocks to a texel, so the layer repeats every 3072 blocks.
+    // The game's own cloud picture: 256 by 256 texels, 12 blocks to a texel, so the layer repeats every 3072 blocks. Its alpha says which cells are cloud
+    // (CloudRenderer.isCellEmpty: under 10 is not); the cells are kept for the mesh, and a white texel is the plain face colour.
     if (const auto bytes = models.resources().readBytes(ResourceLocation("minecraft", "textures/environment/clouds.png"))) {
-        if (auto image = decodePng(*bytes); image && !image->empty()) cloudTexture_ = Texture2D(*image, FilterMode::Nearest);
+        if (auto image = decodePng(*bytes); image && !image->empty()) {
+            cloudTexture_ = Texture2D(*image, FilterMode::Nearest);
+            cloudMapWidth_ = image->width;
+            cloudMapHeight_ = image->height;
+            cloudCells_.resize(static_cast<std::size_t>(image->width) * static_cast<std::size_t>(image->height));
+            for (int y = 0; y < image->height; ++y) {
+                for (int x = 0; x < image->width; ++x) cloudCells_[static_cast<std::size_t>(y) * static_cast<std::size_t>(image->width) + static_cast<std::size_t>(x)] = image->alphaAt(x, y) >= 10 ? 1 : 0;
+            }
+            Image white;
+            white.width = 1;
+            white.height = 1;
+            white.rgba = {255, 255, 255, 255};
+            cloudPlain_ = Texture2D(white, FilterMode::Nearest);
+        }
     }
     if (const auto bytes = models.resources().readBytes(ResourceLocation("minecraft", "textures/environment/rain.png"))) {
         if (auto image = decodePng(*bytes); image && !image->empty()) rainTexture_ = Texture2D(*image, FilterMode::Nearest);

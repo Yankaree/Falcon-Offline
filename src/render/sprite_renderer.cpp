@@ -136,11 +136,11 @@ void SpriteRenderer::pushQuad(const std::array<float, 3>& p0, const std::array<f
     add(p3, u0, v1);
 }
 
-void SpriteRenderer::end() {
+void SpriteRenderer::end(bool writeDepth) {
     if (vertices_.empty()) return;
     gl::Enable(gl::BLEND);
     gl::BlendFuncSeparate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
-    gl::DepthMask(0);
+    gl::DepthMask(writeDepth ? 1 : 0);
     gl::Disable(gl::CULL_FACE);
     shader_.use();
     gl::BindVertexArray(vao_);
