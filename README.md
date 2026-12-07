@@ -240,8 +240,10 @@ and the menu backdrop through the `UiContext` interface the game implements.
 - Quit Game closes the window.
 - Options... opens the Options screen: the panorama keeps spinning behind a 6-pass box blur
   (the game's default "Menu Background Blur" of 5) and a 25% black tint, a "FOV: Normal" slider
-  (30-110, drag or click), Online..., the ten settings buttons in the game's 2x5 grid, and Done.
-  Done and Escape return to the main menu. The settings buttons are inert for now.
+  (30-110, drag or click), Online..., nine of the game's ten settings buttons in the same 2x5 grid,
+  and Done. Done and Escape return to the main menu. Telemetry & Data is not shown (this client
+  sends none, so its cell is left empty); the last button, Credits & Attribution in the game, is
+  **Falcon Extras**. Each button opens its screen.
 - **Music & Sounds** (Options â†’ "Music & Sounds..."): a volume slider per sound category (Master
   full width, the rest two per row, "Master Volume: OFF" only at exactly 0%), Device, Closed
   Captions, Directional Audio, Music Frequency and Music Toast. The rows scroll at the default
@@ -253,7 +255,12 @@ and the menu backdrop through the `UiContext` interface the game implements.
   `.minecraft/resourcepacks` (folders and zips, with icon, title and two-line description). Hover a
   row for the select / unselect / move arrows; the search box filters live; Done and Escape keep the
   selection for the session, and Done **loads the packs** (see below).
-- Telemetry Data is locked: the padlock sprite, a disabled button body, no click.
+- **Falcon Extras** (Options â†’ "Falcon Extras"): Falcon's own settings, starting with **Zoom
+  Keybind** (Not Bound until you pick one; Reset is the Escape key while it waits). Held in a
+  world, it narrows the view to 4x; the wheel zooms further in or back out while it is held, from
+  10x (as narrow as a spyglass) to 2x. The look slows with the zoom, and the far LODs in the view
+  are drawn as real chunks, exactly like a spyglass's (the cone of chunks it makes follows the
+  zoom).
 - The badge under the logo reads **C++ EDITION**. It is generated at startup from the game's own
   `edition.png` (EDITION unchanged, C = the letter E without its middle arm, + drawn with the
   font's outline and extrusion rules), so the lettering matches; the file on disk is untouched,
@@ -651,7 +658,8 @@ All of these follow the 26.3 layouts and strings (read from the game's classes),
   renderer works, how it was checked and what is not done is in [docs/RENDERING.md](docs/RENDERING.md). The Video Settings screen has tabs down the left (Display, Quality & Performance, Preferences, LODs).
 - **Key Binds** (Controls â†’ "Key Binds..."): all 62 actions of the 26.3 client in the game's eight
   categories (Movement, Miscellaneous, Multiplayer, Gameplay, Inventory, Creative Mode, Spectator,
-  Debug), sorted by their names in the current language like the game does, each with its key button
+  Debug) plus Falcon's own (**Zoom**, under a "Falcon" heading after them; a mod's keys come after
+  that), sorted by their names in the current language like the game does, each with its key button
   and a Reset button. Click a key button (it reads `> KEY <`, underlined), then press a key or click
   any mouse button to bind it; Escape unbinds and leaves the screen open (a second Escape closes it).
   A key used by another action is marked: a yellow bar, `[KEY ]` in yellow brackets and a tooltip
@@ -667,8 +675,6 @@ All of these follow the 26.3 layouts and strings (read from the game's classes),
   warning, and Font Settings. Done (or double-click / Enter) loads the chosen language in the
   background and swaps it in live, with English underneath so any missing line stays English; the
   choice is saved. `--language de_de` starts in another language.
-- Telemetry Data and Credits & Attribution are locked (padlock, disabled), as Telemetry is in the
-  game for an offline session.
 - On the title screen the three icons under Minecraft Realms open Online Options (friends),
   Language and Accessibility Settings.
 
@@ -683,7 +689,7 @@ own `--game-dir`.
 
 ## Not done yet
 
-Credits & Attribution (locked), Edit World, Re-Create, joining a server, reading the
+Re-Create, joining a server, reading the
 blocks of worlds made by Minecraft, caves, trees and the other placed features of the world generator, mobs, light and weather, the editors behind Create
 New World's Customize, Game Rules, Experiments and Data Packs, LAN worlds, the Realms screens (the
 button is locked), keyboard focus navigation (Tab) in the menus, the Realms notification overlay, the `<NAME> IS YOU` splash, italic text, and
