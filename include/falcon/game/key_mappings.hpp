@@ -37,8 +37,9 @@ struct KeyId {
     [[nodiscard]] static bool isBindableKey(int glfwKey);
 };
 
-// The sections of the Key Binds screen, in the order it lists them.
-enum class KeyCategory { Movement, Misc, Multiplayer, Gameplay, Inventory, Creative, Spectator, Debug, Mod };
+// The sections of the Key Binds screen, in the order it lists them. Falcon's own keys come just before the mods', so a
+// mod's keys are still listed after everything else.
+enum class KeyCategory { Movement, Misc, Multiplayer, Gameplay, Inventory, Creative, Spectator, Debug, Falcon, Mod };
 
 // One action that can be bound. `name` is its translation key ("key.jump"); it is also the options-file
 // key (key_key.jump). `order` puts a few debug keys first inside their category.
@@ -48,6 +49,7 @@ struct KeyMappingInfo {
     KeyId defaultKey;
     int order = 0;
     const char* modCategory = nullptr;  // a mod's key: the translation key of the heading it is listed under ("key.categories.examplemod")
+    const char* literal = nullptr;      // Falcon's own: the name shown as it is, since the game's language files have no translation for it
 };
 
 // A key a mod asked for (KeyMapping): listed after the game's own under its own heading, saved in the options file like the others.
@@ -62,11 +64,14 @@ void registerModKeyMappings(const std::vector<ModKeyMapping>& mappings);
 [[nodiscard]] std::size_t totalKeyMappingCount();
 [[nodiscard]] const KeyMappingInfo& keyMappingAt(std::size_t index);
 
-inline constexpr std::size_t kKeyMappingCount = 62;
+inline constexpr std::size_t kKeyMappingCount = 63;
 // Every action of the 26.3 client, grouped by category (the screen sorts them again by translated name).
 [[nodiscard]] const std::array<KeyMappingInfo, kKeyMappingCount>& keyMappings();
 // The index of the action called `name` ("key.jump") in keyMappings(); kKeyMappingCount if there is none.
 [[nodiscard]] std::size_t keyMappingIndex(std::string_view name);
+// What the Key Binds screen writes for an action: its name in the current language, or for Falcon's own keys the name
+// as it is (the game's language files have no line for them, and the fallback would print the key itself: "key.zoom").
+[[nodiscard]] std::string keyMappingName(std::size_t index, const Language& language);
 // "key.category.minecraft.movement" and so on.
 [[nodiscard]] const char* keyCategoryLabelKey(KeyCategory category);
 

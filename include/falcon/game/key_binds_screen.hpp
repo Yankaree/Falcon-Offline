@@ -41,6 +41,18 @@ struct KeyLabelPiece {
 };
 [[nodiscard]] std::vector<KeyLabelPiece> keyButtonLabel(const std::string& keyName, bool conflict, bool waiting);
 
+// The key button of a rebind row: a standard button whose label is the coloured pieces above, scrolled back and forth
+// while it is wider than the button (AbstractWidget.extractScrollingStringOverContents). The Key Binds screen and the
+// Falcon Extras screen both use it.
+class KeyButton : public Button {
+public:
+    KeyButton() : Button({}, 0, 0, kKeyButtonWidth, kKeyBindsRowHeight) {}
+    std::vector<KeyLabelPiece> pieces;
+
+protected:
+    void renderContents(GuiGraphics& graphics) override;
+};
+
 // Options -> Controls -> "Key Binds...": every action grouped by category, each with a button showing its key
 // (click it, then press a key or click a mouse button to rebind; Escape unbinds), a Reset button, a yellow mark
 // and tooltip when another action uses the same key, and Reset Keys at the bottom. The bindings are saved with

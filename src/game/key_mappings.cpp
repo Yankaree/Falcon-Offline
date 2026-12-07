@@ -128,6 +128,10 @@ const std::array<KeyMappingInfo, kKeyMappingCount> kMappings = {{
     {"key.debug.fpsCharts", Cat::Debug, K(GLFW_KEY_2), 2},
     {"key.debug.networkCharts", Cat::Debug, K(GLFW_KEY_3), 3},
     {"key.debug.lightmapTexture", Cat::Debug, K(GLFW_KEY_4), 4},
+
+    // Falcon's own: the zoom key Options > Falcon Extras sets. Unbound until the player picks one, so the wheel and look
+    // behave as in the game until then.
+    {"key.zoom", Cat::Falcon, KeyId::unbound(), 0, nullptr, "Zoom"},
 }};
 
 }  // namespace
@@ -191,6 +195,12 @@ std::size_t keyMappingIndex(std::string_view name) {
     return kKeyMappingCount;
 }
 
+std::string keyMappingName(std::size_t index, const Language& language) {
+    const KeyMappingInfo& info = keyMappingAt(index);
+    if (info.literal != nullptr) return info.literal;
+    return language.get(info.name);
+}
+
 const char* keyCategoryLabelKey(KeyCategory category) {
     switch (category) {
         case KeyCategory::Movement: return "key.category.minecraft.movement";
@@ -201,6 +211,7 @@ const char* keyCategoryLabelKey(KeyCategory category) {
         case KeyCategory::Creative: return "key.category.minecraft.creative";
         case KeyCategory::Spectator: return "key.category.minecraft.spectator";
         case KeyCategory::Debug: return "key.category.minecraft.debug";
+        case KeyCategory::Falcon: return "Falcon";  // (Falcon's own heading; a name, not a translation)
         case KeyCategory::Mod: return "";
     }
     return "";
@@ -231,7 +242,9 @@ std::vector<std::size_t> sortedKeyMappingOrder(const std::function<std::string(c
     std::vector<std::u32string> names;
     const std::size_t total = totalKeyMappingCount();
     for (std::size_t i = 0; i < total; ++i) {
-        const auto cps = decodeUtf8(translate(keyMappingAt(i).name));
+        const KeyMappingInfo& info = keyMappingAt(i);
+        // Falcon's own keys sort by the name they are shown with, which has no translation.
+        const auto cps = decodeUtf8(info.literal != nullptr ? std::string(info.literal) : translate(info.name));
         names.emplace_back(cps.begin(), cps.end());
     }
     std::vector<std::size_t> order(total);

@@ -10,6 +10,34 @@
 #include <numbers>
 
 namespace falcon {
+
+// The key button's drawn contents: its pieces, centred, scrolled when they do not fit (see KeyButton's declaration).
+void KeyButton::renderContents(GuiGraphics& g) {
+    drawBackground(g);
+    int total = 0;
+    for (const KeyLabelPiece& p : pieces) total += g.textWidth(p.text);
+    const int left = x + 2;
+    const int right = x + width - 2;
+    const int textY = (y + (y + height) - Font::kLineHeight) / 2 + 1;
+    int start = (left + right) / 2 - total / 2;
+    const bool scrolls = total > right - left;
+    if (scrolls) {
+        // Slide the text so both ends are seen, pausing at each (the game's formula).
+        const double overflow = total - (right - left);
+        const double seconds = g.timeMillis() / 1000.0;
+        const double period = std::max(overflow * 0.5, 3.0);
+        const double f = std::sin(std::numbers::pi / 2.0 * std::cos(2.0 * std::numbers::pi * seconds / period)) / 2.0 + 0.5;
+        start = left - static_cast<int>(f * overflow);
+        g.pushScissor(left, y, right, y + height);
+    }
+    float tx = static_cast<float>(start);
+    for (const KeyLabelPiece& p : pieces) {
+        g.text(p.text, tx, static_cast<float>(textY), 0xFF000000u | p.rgb, true, p.underlined);
+        tx += static_cast<float>(g.textWidth(p.text));
+    }
+    if (scrolls) g.popScissor();
+}
+
 namespace {
 
 constexpr std::uint32_t kYellow = 0xFFFF55u;  // ChatFormatting.YELLOW: the brackets and arrows
@@ -23,41 +51,6 @@ struct RowContext {
     ScreenServices& services;
     std::function<int()> waiting;     // the action waiting for a key, or -1
     std::function<void(int)> select;  // start waiting for a key for this action
-};
-
-// The key button: a standard button whose label is coloured pieces, scrolled back and forth when it is wider
-// than the button (AbstractWidget.extractScrollingStringOverContents).
-class KeyButton : public Button {
-public:
-    KeyButton() : Button({}, 0, 0, kKeyButtonWidth, kKeyBindsRowHeight) {}
-    std::vector<KeyLabelPiece> pieces;
-
-protected:
-    void renderContents(GuiGraphics& g) override {
-        drawBackground(g);
-        int total = 0;
-        for (const KeyLabelPiece& p : pieces) total += g.textWidth(p.text);
-        const int left = x + 2;
-        const int right = x + width - 2;
-        const int textY = (y + (y + height) - Font::kLineHeight) / 2 + 1;
-        int start = (left + right) / 2 - total / 2;
-        const bool scrolls = total > right - left;
-        if (scrolls) {
-            // Slide the text so both ends are seen, pausing at each (the game's formula).
-            const double overflow = total - (right - left);
-            const double seconds = g.timeMillis() / 1000.0;
-            const double period = std::max(overflow * 0.5, 3.0);
-            const double f = std::sin(std::numbers::pi / 2.0 * std::cos(2.0 * std::numbers::pi * seconds / period)) / 2.0 + 0.5;
-            start = left - static_cast<int>(f * overflow);
-            g.pushScissor(left, y, right, y + height);
-        }
-        float tx = static_cast<float>(start);
-        for (const KeyLabelPiece& p : pieces) {
-            g.text(p.text, tx, static_cast<float>(textY), 0xFF000000u | p.rgb, true, p.underlined);
-            tx += static_cast<float>(g.textWidth(p.text));
-        }
-        if (scrolls) g.popScissor();
-    }
 };
 
 // A category title: bold and underlined, centred on the screen.
@@ -83,7 +76,7 @@ public:
         : Entry(kKeyBindsRowHeight),
           index_(index),
           ctx_(std::move(context)),
-          name_(ctx_->services.language.get(keyMappingAt(index).name)),
+          name_(keyMappingName(index, ctx_->services.language)),
           reset_(ctx_->services.language.get("controls.reset"), 0, 0, kResetButtonWidth, kKeyBindsRowHeight) {}
 
     void render(GuiGraphics& g, const Rect& r, int mouseX, int mouseY, const ScrollList::RowState&) override {
@@ -103,7 +96,7 @@ public:
         change_.tooltip.clear();
         if (conflict) {  // "This key is also used for:" and the other actions, comma-separated
             std::string names;
-            for (const std::size_t other : conflicts) names += (names.empty() ? "" : ",") + lang.get(keyMappingAt(other).name);
+            for (const std::size_t other : conflicts) names += (names.empty() ? "" : ",") + keyMappingName(other, lang);
             change_.tooltip = formatLanguageString(lang.get("controls.keybinds.duplicateKeybinds"), {names});
         }
         change_.render(g, mouseX, mouseY);

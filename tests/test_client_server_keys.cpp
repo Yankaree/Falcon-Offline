@@ -340,16 +340,17 @@ void test_key_mappings() {
     using falcon::KeyId;
     const auto& mappings = falcon::keyMappings();
 
-    // The registry: 62 actions in the game's eight categories, each name once.
-    CHECK(mappings.size() == 62);
-    std::array<int, 8> perCategory{};
+    // The registry: 63 actions in the game's eight categories plus Falcon's own, each name once (the mods' keys are
+    // added at run time and are not here).
+    CHECK(mappings.size() == 63);
+    std::array<int, 9> perCategory{};
     std::set<std::string> names;
     for (const auto& m : mappings) {
         ++perCategory[static_cast<std::size_t>(m.category)];
         names.insert(m.name);
     }
-    CHECK(names.size() == 62);
-    CHECK((perCategory == std::array<int, 8>{7, 8, 5, 3, 12, 2, 2, 23}));  // movement, misc, multiplayer, gameplay, ...
+    CHECK(names.size() == 63);
+    CHECK((perCategory == std::array<int, 9>{7, 8, 5, 3, 12, 2, 2, 23, 1}));  // movement, misc, multiplayer, gameplay, ...
 
     // Key names in the options file are the game's.
     CHECK(KeyId::keyboard(GLFW_KEY_SPACE).optionName() == "key.keyboard.space");
@@ -463,13 +464,14 @@ void test_key_mappings() {
         {"key.debug.profiling", "Start/Stop Profiling"}, {"key.debug.improvedTransparency", "Toggle Improved Transparency"},
         {"key.debug.focusPause", "Toggle Lost Focus Pause"}, {"key.debug.profilingChart", "Profiling Chart"},
         {"key.debug.fpsCharts", "Fps Charts"}, {"key.debug.networkCharts", "Network Charts"},
-        {"key.debug.lightmapTexture", "Lightmap Texture"}};
-    CHECK(expected.size() == 62);
+        {"key.debug.lightmapTexture", "Lightmap Texture"},
+        {"key.zoom", "Zoom"}};  // (Falcon's own, listed after the game's and before any mod's)
+    CHECK(expected.size() == 63);
 
     std::map<std::string, std::string> english;
     for (const auto& e : expected) english[e.id] = e.label;
     const auto order = falcon::sortedKeyMappingOrder([&](const std::string& key) { return english.at(key); });
-    CHECK(order.size() == 62);
+    CHECK(order.size() == 63);
     bool sameOrder = order.size() == expected.size();
     for (std::size_t i = 0; sameOrder && i < order.size(); ++i) sameOrder = std::string(mappings[order[i]].name) == expected[i].id;
     CHECK(sameOrder);
@@ -494,6 +496,9 @@ void test_key_mappings() {
     CHECK(falcon::keyDisplayName(KeyId::mouse(0), lang) == "Left Button" && falcon::keyDisplayName(KeyId::mouse(2), lang) == "Middle Button");
     CHECK(falcon::keyDisplayName(KeyId::mouse(3), lang) == "Button 4" && falcon::keyDisplayName(KeyId::mouse(7), lang) == "Button 8");
     CHECK(falcon::layoutKeyName(GLFW_KEY_A).empty() && falcon::layoutKeyName(GLFW_KEY_SPACE).empty());  // GLFW is not running in the tests
+    // Falcon's own keys are shown as they are written: the language has no line for them, and the fallback for a missing
+    // line is the key itself.
+    CHECK(falcon::keyMappingName(falcon::keyMappingIndex("key.zoom"), lang) == "Zoom");
     fs::remove_all(base, ignored);
 }
 
