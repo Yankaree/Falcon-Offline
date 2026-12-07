@@ -49,6 +49,11 @@ bool InGameScreen::keyPressed(int key, int mods) {
             navigator_.push(std::make_unique<ChatScreen>(navigator_, services_, "/"));
             return true;
         }
+        // The advancements open on their own key too (L in the game's defaults), not only from the pause menu.
+        if (services_.session->ready() && services_.session->keyIs("key.advancements", key)) {
+            navigator_.push(std::make_unique<AdvancementsScreen>(navigator_, services_));
+            return true;
+        }
         services_.session->onKey(key, mods);
         services_.session->tickMods();
         if (services_.mods && services_.mods->hasActiveScreen()) {
