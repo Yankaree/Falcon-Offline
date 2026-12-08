@@ -277,8 +277,11 @@ ItemStack RemoteMenu::quickMoveLocal(int index) {
     if (stack.isEmpty()) slot.setByPlayer(ItemStack());
     else slot.setChanged();
     if (stack.count == original.count) return ItemStack();
-    slot.onTake(player_, stack);
-    if (index == 0 && localCrafting_) player_.drop(stack);
+    // `stack` is the slot's own storage, and taking from the result slot works the next result out into that same stack (InventoryMenu.quickMoveStack copies it first for the
+    // same reason): what the player is handed - and what goes on the ground when it will not fit - is the result that was there, not the one that replaced it.
+    const ItemStack leftover = stack;
+    slot.onTake(player_, leftover);
+    if (index == 0 && localCrafting_) player_.drop(leftover);
     return original;
 }
 
