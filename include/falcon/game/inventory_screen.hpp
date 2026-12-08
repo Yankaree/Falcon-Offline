@@ -2,7 +2,7 @@
 
 #include "falcon/game/container_screen.hpp"
 #include "falcon/game/creative_inventory.hpp"
-#include "falcon/game/recipe_book.hpp"
+#include "falcon/game/recipe_book_panel.hpp"
 
 #include <memory>
 
@@ -10,8 +10,9 @@ namespace falcon {
 
 // The "E" screen of survival (InventoryScreen): 176 x 166 from textures/gui/container/inventory.png: the four armor slots, the
 // player's picture (drawn from the account's own skin), the offhand slot, the 2 x 2 crafting grid with its result, the 27 inventory
-// slots and the hotbar, and the "Crafting" label. Clicks go through the menu rules. The button in its corner opens the recipe book
-// (RecipeBookComponent): a 147 x 166 page to the left listing what the grid can make, which the window steps aside for.
+// slots and the hotbar, and the "Crafting" label. Clicks go through the menu rules. The button beside the player's picture opens the
+// recipe book (RecipeBookComponent): a 147 x 166 page to the left listing what the 2 x 2 grid can make, which the window steps aside
+// for.
 class InventoryScreen final : public ContainerScreen {
 public:
     InventoryScreen(ScreenNavigator& navigator, ScreenServices& services);
@@ -28,16 +29,14 @@ protected:
     void slotClicked(const SlotView* view, int slotId, int button, ClickType type) override;
 
 private:
-    // The window in the middle of the screen, moved right while the book is open (RecipeBookComponent offsets it by 77).
+    // The window in the middle of the screen, or 177 to the right of the middle of the pair while the page is open
+    // (RecipeBookComponent.updateScreenPosition).
     void layout();
-    void toggleBook();
-    void drawBook(GuiGraphics& graphics, int mouseX, int mouseY);
-    [[nodiscard]] bool insideBook(double x, double y) const;
-    [[nodiscard]] bool insideBookButton(double x, double y) const;
-    // The row of the page under the point, its entry, or -1.
-    [[nodiscard]] int bookEntryAt(double x, double y) const;
+    [[nodiscard]] int bookButtonX() const { return leftPos_ + 104; }  // InventoryScreen: (leftPos + 104, height / 2 - 22)
+    [[nodiscard]] int bookButtonY() const { return topPos_ + 61; }
+    [[nodiscard]] bool insideBookButton(double x, double y) const { return RecipeBookPanel::insideButton(bookButtonX(), bookButtonY(), x, y); }
 
-    RecipeBook book_;
+    RecipeBookPanel book_{2, 2};
 };
 
 // The "E" screen of creative (CreativeModeInventoryScreen): 195 x 136, a tab bar above and below with the icons of the tabs, a grid

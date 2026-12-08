@@ -514,6 +514,7 @@ add_library(falcon_core
     src/game/container_screen.cpp
     src/game/inventory_screen.cpp
     src/game/recipe_book.cpp
+    src/game/recipe_book_panel.cpp
     src/game/create_world_screen.cpp
     src/game/data_pack_screen.cpp
     src/game/edit_world_screen.cpp
