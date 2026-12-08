@@ -32,6 +32,11 @@ public:
     [[nodiscard]] int imageHeight() const;
     [[nodiscard]] int imageWidth() const { return kind_ == RemoteMenuKind::Merchant ? 276 : 176; }
 
+    // A crafting table this game works out itself (a world played here): its own 3 x 3 grid, which the recipe book's page fills. A server's crafting table has no such grid
+    // here (the server holds it), so it has no page either.
+    [[nodiscard]] bool localCrafting() const { return localCrafting_; }
+    [[nodiscard]] SimpleContainer& craftSlots() { return craftSlots_; }
+
     // The server says what a slot holds (the menu's own numbering). When it is one of the player's slots, the number of that slot in the Inventory is returned (so that what the
     // game keeps about the inventory can follow); otherwise -1.
     int setFromServer(int menuSlot, ItemStack stack);

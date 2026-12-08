@@ -1,6 +1,7 @@
 #pragma once
 
 #include "falcon/game/container_screen.hpp"
+#include "falcon/game/recipe_book_panel.hpp"
 #include "falcon/game/remote_menu.hpp"
 #include "falcon/ui/widgets.hpp"
 
@@ -9,7 +10,8 @@
 namespace falcon {
 
 // The window of a container that a server opened (a chest, a furnace, a crafting table ...): the game's own picture for it, the slots where the game puts them, the title the server
-// gave, and the player's inventory under it. Clicks are played out by the menu and told to the server (see RemoteMenu).
+// gave, and the player's inventory under it. Clicks are played out by the menu and told to the server (see RemoteMenu). A crafting table of a world played here also has the recipe
+// book (CraftingScreen): its button under the "Crafting" label, and a 147 x 166 page that lists what the 3 x 3 grid can make and fills it.
 class RemoteContainerScreen final : public ContainerScreen {
 public:
     RemoteContainerScreen(ScreenNavigator& navigator, ScreenServices& services, RemoteMenu& menu, std::string title);
@@ -28,6 +30,7 @@ protected:
     std::vector<SlotView> slotViews() override;
     void drawBackground(GuiGraphics& graphics, int mouseX, int mouseY) override;
     void drawLabels(GuiGraphics& graphics, int mouseX, int mouseY) override;
+    void slotClicked(const SlotView* view, int slotId, int button, ClickType type) override;
 
 private:
     [[nodiscard]] int enchantButtonAt(double x, double y) const;  // the button of an enchanting table under the point (0-2), or -1
@@ -35,7 +38,16 @@ private:
     [[nodiscard]] int tradeRowAt(double x, double y) const;  // the offer in the list under the point (its number), or -1
     void selectTrade(int index);
     void drawTrades(GuiGraphics& graphics, int mouseX, int mouseY);
+
+    // ---- the recipe book (a crafting table of this game's own) ----
+    [[nodiscard]] bool hasRecipeBook() const { return menu_.kind() == RemoteMenuKind::Crafting && menu_.localCrafting(); }
+    void layout();  // the window, 177 to the right of the middle of the pair while the page is open
+    [[nodiscard]] int bookButtonX() const { return leftPos_ + 5; }  // CraftingScreen: (leftPos + 5, height / 2 - 49)
+    [[nodiscard]] int bookButtonY() const { return topPos_ + 34; }
+    [[nodiscard]] bool insideBookButton(double x, double y) const { return RecipeBookPanel::insideButton(bookButtonX(), bookButtonY(), x, y); }
+
     RemoteMenu& menu_;
+    RecipeBookPanel book_{3, 3};
     std::string title_;
     EditBox* rename_ = nullptr;  // the anvil's name box
     int renamedFor_ = -2;        // the item whose name the box shows

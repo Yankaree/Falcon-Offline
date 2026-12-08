@@ -47,6 +47,7 @@ std::string formatText(const std::string& pattern, const std::vector<std::string
 
 void RemoteContainerScreen::init() {
     ContainerScreen::init();
+    layout();
     rename_ = nullptr;
     renamedFor_ = -2;
     if (menu_.kind() == RemoteMenuKind::Anvil) {  // AnvilScreen: the name box over the picture's own
@@ -56,6 +57,11 @@ void RemoteContainerScreen::init() {
             if (!settingName_ && menu_.onRename) menu_.onRename(value);
         };
     }
+}
+
+// RecipeBookComponent.updateScreenPosition: the window steps aside for the page (see RecipeBookPanel).
+void RemoteContainerScreen::layout() {
+    leftPos_ = hasRecipeBook() ? book_.screenLeft(width_, imageWidth_) : (width_ - imageWidth_) / 2;
 }
 
 // The offers of a villager in the window's list: seven rows (MerchantScreen), a click chooses one, and the wheel moves the list.
@@ -76,6 +82,7 @@ void RemoteContainerScreen::selectTrade(int index) {
 }
 
 bool RemoteContainerScreen::mouseScrolled(double x, double y, double dy) {
+    if (hasRecipeBook() && book_.scrolledPage(x, y, dy, width_, height_)) return true;
     if (menu_.kind() == RemoteMenuKind::Merchant && menu_.offers.size() > 7) {
         scrollOff_ = std::clamp(scrollOff_ - static_cast<int>(dy > 0 ? 1 : -1), 0, static_cast<int>(menu_.offers.size()) - 7);
         return true;
@@ -148,7 +155,20 @@ bool RemoteContainerScreen::mouseClicked(double x, double y, int button) {
             return true;
         }
     }
+    if (hasRecipeBook() && button == 0) {
+        if (insideBookButton(x, y)) {
+            book_.toggle(session().inventory());
+            layout();
+            return true;
+        }
+        if (book_.clickedPage(x, y, width_, height_, menu_.craftSlots(), [this] { menu_.slotsChanged(); }, session().inventory())) return true;
+    }
     return ContainerScreen::mouseClicked(x, y, button);
+}
+
+void RemoteContainerScreen::slotClicked(const SlotView* view, int slotId, int button, ClickType type) {
+    ContainerScreen::slotClicked(view, slotId, button, type);
+    book_.refresh(session().inventory());  // (what can be made changed with what moved)
 }
 
 std::vector<SlotView> RemoteContainerScreen::slotViews() {
@@ -158,6 +178,7 @@ std::vector<SlotView> RemoteContainerScreen::slotViews() {
 }
 
 void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouseY) {
+    if (hasRecipeBook()) book_.drawPage(g, session().itemIcons(), session().inventory(), services_.language, width_, height_, mouseX, mouseY);
     const auto picture = [&](const char* name) { g.blit(g.textures().get(name), leftPos_, topPos_, 0.0f, 0.0f, imageWidth_, imageHeight_, 256, 256); };
     switch (menu_.kind()) {
         case RemoteMenuKind::Chest: {  // ContainerScreen: the top (the rows) and the bottom (the inventory) of the same picture
@@ -170,7 +191,10 @@ void RemoteContainerScreen::drawBackground(GuiGraphics& g, int mouseX, int mouse
         case RemoteMenuKind::Shulker: picture("gui/container/shulker_box.png"); break;
         case RemoteMenuKind::Dispenser: picture("gui/container/dispenser.png"); break;
         case RemoteMenuKind::Hopper: picture("gui/container/hopper.png"); break;
-        case RemoteMenuKind::Crafting: picture("gui/container/crafting_table.png"); break;
+        case RemoteMenuKind::Crafting:
+            picture("gui/container/crafting_table.png");
+            if (menu_.localCrafting()) book_.drawButton(g, bookButtonX(), bookButtonY(), mouseX, mouseY);  // CraftingScreen: the book's button under the label
+            break;
         case RemoteMenuKind::Merchant: {
             g.blit(g.textures().get("gui/container/villager.png"), leftPos_, topPos_, 0.0f, 0.0f, imageWidth_, imageHeight_, 512, 256);
             drawTrades(g, mouseX, mouseY);
