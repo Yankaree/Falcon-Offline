@@ -14,6 +14,31 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDeg = kPi / 180.0;
 
+// The game's lighting for an item that stands up in the world (Lighting.Entry.ITEMS_3D with light.glsl): two lamps,
+// normalize(0.2, 1, -0.7) and normalize(-0.2, 1, 0.7), which stay in the item's own axes, and
+//   shade = min(1, (max(0, dot(L0, n)) + max(0, dot(L1, n))) * 0.6 + 0.4).
+// A cube comes out at 1.0 on top, 0.74 on north and south, 0.50 on east and west and 0.4 underneath - not the chunk
+// mesher's own table (faceShade), which is for a block standing in the world rather than for an item. The inventory's
+// icons are lit the same way (ItemIcons::rasterize), because the game renders a held, dropped or menu item through one
+// piece of code. An item whose model says "gui_light": "front" (a flat one) uses ITEMS_FLAT instead: its one lamp faces
+// the item's own picture, so the picture has the full light and every thin edge the least.
+float itemShade(const ModelQuad& q, bool frontLit) {
+    const auto& a0 = q.pos[0];
+    const auto& a1 = q.pos[1];
+    const auto& a2 = q.pos[2];
+    const double e1[3] = {static_cast<double>(a1[0] - a0[0]), static_cast<double>(a1[1] - a0[1]), static_cast<double>(a1[2] - a0[2])};
+    const double e2[3] = {static_cast<double>(a2[0] - a0[0]), static_cast<double>(a2[1] - a0[1]), static_cast<double>(a2[2] - a0[2])};
+    double n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+    const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(length > 1e-9)) return 1.0f;
+    for (double& c : n) c /= length;
+    if (frontLit) return static_cast<float>(std::min(1.0, std::abs(n[2]) * 0.6 + 0.4));
+    constexpr double kL0[3] = {0.161696, 0.808479, -0.565936};
+    constexpr double kL1[3] = {-0.161696, 0.808479, 0.565936};
+    const auto dot = [&](const double* l) { return std::max(0.0, l[0] * n[0] + l[1] * n[1] + l[2] * n[2]); };
+    return static_cast<float>(std::min(1.0, (dot(kL0) + dot(kL1)) * 0.6 + 0.4));
+}
+
 // A 4x4 matrix (column-major like Matrix4f) in doubles, for the chain of translations and rotations of the first-person hand.
 struct M4 {
     std::array<double, 16> m{};
@@ -389,7 +414,7 @@ HandRenderer::HeldModel HandRenderer::buildHeldModel(const ItemStack& stack, con
                             q.pos[i] = {(poly.vertex[i][0] + px) / 16.0f, -(poly.vertex[i][1] + py) / 16.0f, -(poly.vertex[i][2] + pz) / 16.0f};
                             q.uv[i] = {poly.vertex[i][3], poly.vertex[i][4]};
                         }
-                        push(model.vertices, q.pos, q.uv, layer, 0xFFFFFFu, faceShade(face));
+                        push(model.vertices, q.pos, q.uv, layer, 0xFFFFFFu, itemShade(q, false));
                     }
                     for (const EntityPart& c : p.children) self(self, c, px, py, pz);
                 };
@@ -398,16 +423,17 @@ HandRenderer::HeldModel HandRenderer::buildHeldModel(const ItemStack& stack, con
         } else if (info->generated) {
             // A flat item is its picture pushed out one pixel (ItemModelGenerator): a front and a back face, and a thin face
             // at every pixel edge next to a transparent pixel. The picture faces +Z, and "firstperson_righthand" turning it by
-            // -90 about Y shows that picture to the player.
+            // -90 about Y shows that picture to the player. ITEMS_FLAT lights the picture it faces at full and dims the edges.
             constexpr float z0 = 7.5f / 16.0f, z1 = 8.5f / 16.0f;
+            constexpr float kFace = 1.0f, kEdge = 0.4f;
             for (std::size_t li = 0; li < info->layers.size(); ++li) {
                 const int layer = models_.layerFor(info->layers[li]);
                 const Image tile = models_.layerImage(static_cast<std::uint16_t>(layer));
                 const std::uint32_t rgb = li < tints.size() ? tints[li] : 0xFFFFFFu;
                 const int n = tile.width;
                 const float step = 1.0f / static_cast<float>(n);
-                push(model.vertices, {{{0, 1, z1}, {0, 0, z1}, {1, 0, z1}, {1, 1, z1}}}, {{{0, 0}, {0, 1}, {1, 1}, {1, 0}}}, layer, rgb, 0.9f);
-                push(model.vertices, {{{1, 1, z0}, {1, 0, z0}, {0, 0, z0}, {0, 1, z0}}}, {{{0, 0}, {0, 1}, {1, 1}, {1, 0}}}, layer, rgb, 0.9f);
+                push(model.vertices, {{{0, 1, z1}, {0, 0, z1}, {1, 0, z1}, {1, 1, z1}}}, {{{0, 0}, {0, 1}, {1, 1}, {1, 0}}}, layer, rgb, kFace);
+                push(model.vertices, {{{1, 1, z0}, {1, 0, z0}, {0, 0, z0}, {0, 1, z0}}}, {{{0, 0}, {0, 1}, {1, 1}, {1, 0}}}, layer, rgb, kFace);
                 const auto opaque = [&](int x, int y) { return x >= 0 && y >= 0 && x < n && y < tile.height && tile.alphaAt(x, y) > 25; };
                 for (int py = 0; py < tile.height; ++py) {
                     for (int px = 0; px < n; ++px) {
@@ -416,17 +442,18 @@ HandRenderer::HeldModel HandRenderer::buildHeldModel(const ItemStack& stack, con
                         const float yTop = 1.0f - static_cast<float>(py) * step, yBottom = yTop - step;
                         const float cu = (static_cast<float>(px) + 0.5f) * step, cv = (static_cast<float>(py) + 0.5f) * step;
                         const std::array<std::array<float, 2>, 4> centre = {{{cu, cv}, {cu, cv}, {cu, cv}, {cu, cv}}};
-                        if (!opaque(px - 1, py)) push(model.vertices, {{{x0, yTop, z0}, {x0, yBottom, z0}, {x0, yBottom, z1}, {x0, yTop, z1}}}, centre, layer, rgb, 0.7f);
-                        if (!opaque(px + 1, py)) push(model.vertices, {{{x1, yTop, z1}, {x1, yBottom, z1}, {x1, yBottom, z0}, {x1, yTop, z0}}}, centre, layer, rgb, 0.7f);
-                        if (!opaque(px, py - 1)) push(model.vertices, {{{x0, yTop, z0}, {x0, yTop, z1}, {x1, yTop, z1}, {x1, yTop, z0}}}, centre, layer, rgb, 1.0f);
-                        if (!opaque(px, py + 1)) push(model.vertices, {{{x0, yBottom, z1}, {x0, yBottom, z0}, {x1, yBottom, z0}, {x1, yBottom, z1}}}, centre, layer, rgb, 0.5f);
+                        if (!opaque(px - 1, py)) push(model.vertices, {{{x0, yTop, z0}, {x0, yBottom, z0}, {x0, yBottom, z1}, {x0, yTop, z1}}}, centre, layer, rgb, kEdge);
+                        if (!opaque(px + 1, py)) push(model.vertices, {{{x1, yTop, z1}, {x1, yBottom, z1}, {x1, yBottom, z0}, {x1, yTop, z0}}}, centre, layer, rgb, kEdge);
+                        if (!opaque(px, py - 1)) push(model.vertices, {{{x0, yTop, z0}, {x0, yTop, z1}, {x1, yTop, z1}, {x1, yTop, z0}}}, centre, layer, rgb, kEdge);
+                        if (!opaque(px, py + 1)) push(model.vertices, {{{x0, yBottom, z1}, {x0, yBottom, z0}, {x1, yBottom, z0}, {x1, yBottom, z1}}}, centre, layer, rgb, kEdge);
                     }
                 }
             }
         } else if (info->quads) {
+            const bool frontLit = info->guiLight == "front";
             for (const ModelQuad& q : *info->quads) {
                 const std::uint32_t rgb = q.tint >= 0 && static_cast<std::size_t>(q.tint) < tints.size() ? tints[static_cast<std::size_t>(q.tint)] : 0xFFFFFFu;
-                push(model.vertices, q.pos, q.uv, q.layer, rgb, q.shade ? faceShade(q.face) : 1.0f);
+                push(model.vertices, q.pos, q.uv, q.layer, rgb, q.shade ? itemShade(q, frontLit) : 1.0f);
             }
         }
     }
