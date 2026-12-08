@@ -870,6 +870,9 @@ void test_local_containers() {
         int planks = 0;
         for (int i = 0; i < Inventory::kSize; ++i) planks += inventory.item(i).item == itemNamed("oak_planks") ? inventory.item(i).count : 0;
         CHECK(planks == 8 && !table.slot(1).hasItem() && !table.slot(0).hasItem());
+        // Nothing else went on the ground: the result that was taken is what the player is handed, not the one the grid works out next
+        // (the slot's stack is the container's own storage, and taking from it recomputes into that same stack).
+        CHECK(dropped.size() == 1);
         table.slot(5).set(S("stone", 3));  // closing gives the grid back
         table.removed();
         int stones = 0;
@@ -908,5 +911,78 @@ void test_local_containers() {
         chest.clicked(0, 0, ClickType::Pickup);
         chest.clicked(1, 0, ClickType::Pickup);
         CHECK(storage.item(1).count == 5 && storage.item(0).isEmpty());
+    }
+}
+
+// The recipe book (the game's RecipeBookComponent): what its grid can make of the inventory, the 5 x 4 page of a crafting
+// screen, where the page and the window sit, and putting a recipe into the grid.
+void test_recipe_book() {
+    CHECK(RecipeBook::kColumns == 5 && RecipeBook::kRows == 4 && RecipeBook::kPerPage == 20);  // RecipeBookPage: five buttons across, four down
+    CHECK(RecipeBookPanel::kPageWidth == 147 && RecipeBookPanel::kPageHeight == 166 && RecipeBookPanel::kMinWidth == 379);
+    Inventory inv;
+    inv.item(0) = S("oak_log", 3);
+    inv.item(1) = S("oak_planks", 8);
+    inv.item(2) = S("stick", 8);
+    {  // the page keeps to the left of the window, which steps 177 from the left of the pair while it is open
+        RecipeBookPanel panel(3, 3);
+        CHECK(!panel.visible() && !panel.pageShown(427));
+        CHECK(panel.screenLeft(427, 176) == (427 - 176) / 2);  // nothing open: the window stays in the middle
+        CHECK(RecipeBookPanel::insideButton(10, 20, 12, 22) && !RecipeBookPanel::insideButton(10, 20, 30, 22));  // a 20 x 18 button
+        panel.setVisible(true, inv);
+        CHECK(panel.visible() && panel.pageShown(427));
+        CHECK(panel.screenLeft(427, 176) == 177 + (427 - 176 - 200) / 2);
+        CHECK(panel.pageLeft(427) == (427 - 147) / 2 - 86 && panel.pageTop(240) == (240 - 166) / 2);
+        CHECK(panel.insidePage(427, 240, panel.pageLeft(427) + 100, panel.pageTop(240) + 100));
+        CHECK(!panel.insidePage(427, 240, panel.pageLeft(427) - 1, panel.pageTop(240)));
+        CHECK(!panel.pageShown(378) && !panel.insidePage(378, 240, 200, 120));  // narrower than 379: no room, so the page stays shut
+        panel.setVisible(false, inv);
+        CHECK(!panel.visible());
+    }
+    {  // a book only lists what its own grid can make: a 1 x 1 one has less than the inventory's 2 x 2, which has the stick and the table
+        RecipeBook one(1, 1), two(2, 2), three(3, 3);
+        one.refresh(inv);
+        two.refresh(inv);
+        three.refresh(inv);
+        CHECK(!one.entries().empty() && one.entries().size() < two.entries().size());
+        for (const RecipeBook::Entry& e : one.entries()) CHECK(e.grid.size() <= 1);
+        for (const RecipeBook::Entry& e : two.entries()) CHECK(e.grid.size() <= 4);
+        CHECK(three.entries().size() >= two.entries().size());  // (the recipes these tests install hold nothing wider than 2; the game's own has the 3 x 3 ones)
+        bool table = false, log = false;
+        for (const RecipeBook::Entry& e : two.entries()) {
+            table = table || e.result.item == itemNamed("crafting_table");
+            log = log || e.result.item == itemNamed("oak_planks");
+        }
+        CHECK(table && log);
+        one.setOpen(true, inv);
+        CHECK(!one.entries().empty() && one.pageCount() >= 1);
+        one.scroll(1);
+        CHECK(one.page() <= std::max(0, one.pageCount() - 1));
+    }
+    {  // a button of the page fills the grid, taking the ingredients out of the inventory and giving back what was there
+        RecipeBook big(3, 3);
+        big.refresh(inv);
+        int index = -1;
+        for (std::size_t i = 0; i < big.entries().size(); ++i) {
+            if (big.entries()[i].result.item == itemNamed("crafting_table")) index = static_cast<int>(i);
+        }
+        CHECK(index >= 0);
+        SimpleContainer grid(9);
+        grid.item(8) = S("dirt", 2);  // what the grid held
+        const int before = inv.countOf(itemNamed("oak_planks"));
+        bool changed = false;
+        CHECK(big.place(index, grid, inv, [&] { changed = true; }));
+        CHECK(changed && inv.countOf(itemNamed("oak_planks")) == before - 4);
+        int inGrid = 0;
+        for (int i = 0; i < 9; ++i) inGrid += grid.item(i).item == itemNamed("oak_planks") ? grid.item(i).count : 0;
+        CHECK(inGrid == 4 && inv.countOf(itemNamed("dirt")) == 2);  // (the dirt went back into the inventory)
+        CHECK(big.craftableCount(index, inv) == 1);                 // (four planks: one more crafting table)
+        CHECK(!big.place(-1, grid, inv, nullptr) && !big.place(9999, grid, inv, nullptr));
+        inv.item(1) = ItemStack();  // no planks left: the crafting table leaves the list, and its button does nothing
+        RecipeBook without(3, 3);
+        without.refresh(inv);
+        bool listed = false;
+        for (const RecipeBook::Entry& e : without.entries()) listed = listed || e.result.item == itemNamed("crafting_table");
+        CHECK(!listed && without.entries().size() < big.entries().size());
+        CHECK(!big.place(index, grid, inv, nullptr));  // (the ingredients are gone, so the grid is left alone)
     }
 }

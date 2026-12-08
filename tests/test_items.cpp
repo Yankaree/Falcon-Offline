@@ -503,6 +503,7 @@ void run_all(const std::filesystem::path* dataDir) {
 test_menu_click_hook();
     test_remote_menu();
     test_local_containers();
+    test_recipe_book();
     test_recipes_minimal();
     test_hotbar_highlight();
     test_creative_logic();

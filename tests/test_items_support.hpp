@@ -10,6 +10,8 @@
 #include "falcon/game/creative_inventory.hpp"
 #include "falcon/game/creative_tabs.hpp"
 #include "falcon/game/hotbar_hud.hpp"
+#include "falcon/game/recipe_book.hpp"
+#include "falcon/game/recipe_book_panel.hpp"
 #include "falcon/game/remote_menu.hpp"
 #include "falcon/game/item_names.hpp"
 #include "falcon/render/item_icons.hpp"
@@ -126,6 +128,7 @@ void test_menu_misc();
 void test_menu_click_hook();
 void test_remote_menu();
 void test_local_containers();
+void test_recipe_book();
 std::string craft(const RecipeManager& recipes, int w, int h, const std::vector<ItemStack>& grid);
 void test_recipes_minimal();
 void test_block_support_real(const std::filesystem::path& dataDir, const BlockRegistry& blocks);
