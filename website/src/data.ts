@@ -4,9 +4,56 @@
 export const VERSION = '1.4.3';
 export const REPO = 'https://github.com/itarqos5/Falcon';
 export const RELEASE = 'https://github.com/itarqos5/Falcon/releases/latest';
-export const LAUNCHER_SIZE = '9.5 MB';
+export const LICENSE = 'Apache 2.0';
 
-export const platforms = ['Windows 10 / 11', 'Linux (glibc 2.35+)', 'macOS (Apple Silicon & Intel)'];
+// The files of the latest GitHub release, by the names the release workflow gives them.
+export type Download = {
+  id: string;
+  platform: string;
+  systems: string;
+  file: string;
+  format: string;
+  size: string;
+  note: string;
+  checksum: boolean;
+};
+
+export const downloads: Download[] = [
+  {
+    id: 'windows',
+    platform: 'Windows',
+    systems: 'Windows 10 & 11, x86-64',
+    file: 'FalconLauncher.exe',
+    format: '.exe',
+    size: '12.4 MB',
+    note: 'The launcher and the client in one program.',
+    checksum: false,
+  },
+  {
+    id: 'linux',
+    platform: 'Linux',
+    systems: 'x86-64, glibc 2.35 or newer',
+    file: 'FalconLauncher-linux-x86_64',
+    format: 'binary',
+    size: '20.0 MB',
+    note: 'Its window needs GTK 3 and WebKitGTK 4.1.',
+    checksum: true,
+  },
+  {
+    id: 'macos',
+    platform: 'macOS',
+    systems: 'Intel; Apple Silicon through Rosetta',
+    file: 'out-FalconLauncher-macos-x86_64.zip',
+    format: '.zip',
+    size: '3.4 MB',
+    note: 'Unsigned: right-click and choose Open the first time.',
+    checksum: true,
+  },
+];
+
+export const downloadUrl = (file: string) => `${RELEASE}/download/${file}`;
+
+export const platforms = ['Windows', 'Linux', 'macOS'];
 
 // Seconds from starting the program to being in a new world (render distance 8, same seed).
 export const startup = {
@@ -58,38 +105,84 @@ export const caveats = [
   },
 ];
 
-export const features = [
+export type FeatureIconName = 'menus' | 'terrain' | 'caves' | 'dimensions' | 'survival' | 'multiplayer' | 'shaders' | 'lod' | 'saving' | 'graphics' | 'native' | 'account';
+
+export type Feature = {
+  icon: FeatureIconName;
+  title: string;
+  text: string;
+  flag?: string;
+};
+
+export const features: Feature[] = [
   {
+    icon: 'menus',
     title: 'The game’s own menus',
-    text: 'Title screen, world list, options, resource packs, the pause menu: drawn from the game’s own pictures, sizes and layout rules, not a lookalike.',
+    text: 'Title, world list, options, resource packs, pause, inventory — laid out from the game’s own pictures and rules, not a lookalike.',
   },
   {
-    title: 'Singleplayer worlds',
-    text: 'Terrain from a port of the game’s world generator (the same seed gives the same land), caves and ores, survival and creative, crafting, chests, furnaces, beds, redstone parts and food.',
+    icon: 'terrain',
+    title: 'The same terrain, from the seed',
+    text: 'A port of the game’s world generator, checked against the real game until the blocks match. The same seed gives the same land.',
   },
   {
-    title: 'Multiplayer',
-    text: 'Joins servers of version 26.3 in online or offline mode. Other players are drawn as the game draws them: skins, capes, armor, elytra, swimming, sleeping, crossbows.',
+    icon: 'caves',
+    title: 'Caves, ores and aquifers',
+    text: 'Noise terrain, carvers, ore veins, aquifers and surface rules, all following the game’s generation.',
   },
   {
-    title: 'Shader packs (in progress)',
-    text: 'Iris and BSL packs load and render much further than before, including block.properties mc_Entity ids, shadows and water. It is not finished yet; treat it as a preview.',
+    icon: 'dimensions',
+    title: 'The Nether and the End',
+    text: 'Portals, the dragon, the outer islands and their chorus plants. Each dimension has its own sky and light.',
   },
   {
-    title: 'Native by design',
-    text: 'C++20 with OpenGL 3.3/4.5 and an optional Vulkan renderer. No Java, no JVM, no garbage collector — the launcher is about 10 MB on Windows.',
+    icon: 'survival',
+    title: 'Survival, block by block',
+    text: 'Mining with the game’s loot, crafting and its recipe book, chests, furnaces, beds, food, effects, boats.',
   },
   {
-    title: 'Your files, your account',
-    text: 'The launcher signs in with Microsoft, checks that the account owns Java Edition, and downloads the game’s own files from Mojang. Falcon ships no Minecraft assets or code.',
+    icon: 'multiplayer',
+    title: 'Multiplayer, protocol 26.3',
+    text: 'Joins servers in online or offline mode; other players arrive as the game draws them — skins, capes, armour, elytra, chat.',
+  },
+  {
+    icon: 'shaders',
+    title: 'Shader packs',
+    text: 'Iris and BSL packs load: gbuffers, deferred and shadow passes, water, sky, depth, block ids. Still a preview.',
+    flag: 'Preview',
+  },
+  {
+    icon: 'lod',
+    title: 'A whole world of distance',
+    text: 'Columns of distant terrain beyond the loaded chunks, built from the seed — no chunks generated for them. Up to the whole world.',
+  },
+  {
+    icon: 'saving',
+    title: 'Worlds saved while you play',
+    text: 'Region files and an autosave; block edits are kept as a difference from the generator rather than a file that grows forever.',
+  },
+  {
+    icon: 'graphics',
+    title: 'OpenGL and Vulkan',
+    text: 'OpenGL 3.3, or 4.5 when the driver has it, and an optional Vulkan renderer behind the same calls. The renderers do not change.',
+  },
+  {
+    icon: 'native',
+    title: 'No JVM. No garbage collector.',
+    text: 'C++20 straight to the machine: a few MB at the title screen, and a launcher of about 12 MB. Frame pacing and its own mesh format.',
+  },
+  {
+    icon: 'account',
+    title: 'Your account, your files',
+    text: 'Signs in with Microsoft, checks that the account owns Java Edition, and downloads the game’s files from Mojang. Nothing is bundled.',
   },
 ];
 
 export const shots = [
   { src: '/world.jpg', alt: 'A snowy hill above a lake in a Falcon singleplayer world', caption: 'A singleplayer world at render distance 14' },
-  { src: '/valley.jpg', alt: 'A valley in Falcon', caption: 'A valley from the world generator' },
-  { src: '/title.jpg', alt: 'Falcon’s title screen', caption: 'The title screen' },
-  { src: '/chasm.jpg', alt: 'A chasm in Falcon', caption: 'Caves and a chasm' },
+  { src: '/valley.jpg', alt: 'A birch valley with a river, in Falcon', caption: 'A valley from the world generator' },
+  { src: '/chasm.jpg', alt: 'A chasm and a lake, rendered by Falcon', caption: 'Caves and a chasm, seen from above' },
+  { src: '/title.jpg', alt: 'Falcon’s title screen', caption: 'The title screen, from your own game files' },
 ];
 
 export const changelog = [
@@ -102,7 +195,7 @@ export const changelog = [
       'The extra hearts absorption gives are drawn as the game draws them: yellow, after the health ones.',
       'The clouds are the game’s own cells, each with the face and the sides the camera can see and the game’s shading, tested against the terrain and writing depth — no longer one flat layer that the fog cut off in a straight line.',
       'The first structures: desert pyramids, where the seed puts them, and chorus plants on the End’s outer islands.',
-      'Multiplayer: signed chat is read as the game writes it (the name and the message came out as “<?>” before), and a text display moves over the duration the server gave it instead of jumping between positions.',
+      'Multiplayer: signed chat is read as the game writes it, and a text display moves over the duration the server gave it instead of jumping between positions.',
       'The End: the portal is a surface with its own picture, the dragon’s wings beat, and clouds are no longer drawn in the Nether or the End.',
       'Boats you put down, ride and hit; the compass and the lodestone compass; iron bars that join what is put beside them.',
       'World saving keeps the block edits in region files written as they change, instead of one file that grows with every block ever placed.',
@@ -116,11 +209,11 @@ export const changelog = [
     summary: 'LODs about twice as fast, the whole world as an LOD distance, and held items put right.',
     items: [
       'The distant world is built about twice as fast: 8000 chunks take 2.74 s instead of 4.55 s on twelve threads (10.1 s instead of 18.2 s on one core).',
-      'Exact heights are spent only in the first ring of tiles; further out the corrected surface, sampled every eighth column, is the same picture for a quarter of the cost. The biome was looked up once a column although four by four share one answer.',
+      'Exact heights are spent only in the first ring of tiles; further out the corrected surface, sampled every eighth column, is the same picture for a quarter of the cost.',
       'LOD Distance now goes to Maximum: the whole world (1 874 999 chunks, 24 levels of detail) is about 4.9 s, and the radius past 8192 chunks is saved instead of clamped.',
       '--lod-bench <chunks> measures a build with no frame, queue or GPU, per zone and per phase.',
       '/tp accepts any height up to the game’s twenty million blocks, not just the height of the terrain.',
-      'Held swords, tools and spears draw their sprite again (the native-resolution change made them a slab); the trident is in the hand and in its icon again.',
+      'Held swords, tools and spears draw their sprite again; the trident is in the hand and in its icon again.',
       'Mobs, paintings, item frames, dropped items and the third-person body fade into the camera’s fog colour instead of black.',
     ],
   },
@@ -148,13 +241,32 @@ export const missing = [
   'Multiplayer has so far been tried mostly against a test server in offline mode',
 ];
 
+export const steps = [
+  {
+    n: '01',
+    title: 'Sign in',
+    text: 'The launcher opens Microsoft’s own sign-in page. Your password never goes through Falcon. It then checks with Mojang that the account owns Java Edition.',
+  },
+  {
+    n: '02',
+    title: 'Download',
+    text: 'On the first Play it downloads the game’s pictures, sounds and languages from Mojang for your account, and Falcon’s data tables (2.4 MB) from this project’s release.',
+  },
+  {
+    n: '03',
+    title: 'Play',
+    text: 'It starts the client, which checks with Mojang again that the account owns the game before it opens. The world is made by Falcon’s own generator.',
+  },
+];
+
 export const faq = [
   { q: 'Is Falcon made by Mojang or Microsoft?', a: 'No. It is an independent project, not approved by or connected to Mojang or Microsoft. “Minecraft” is a trademark of Mojang Synergies AB.' },
   {
     q: 'Which systems does it run on?',
-    a: 'Windows 10 and 11, 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later, current Arch), and macOS on Apple Silicon or Intel. The Linux launcher shows its window with WebKitGTK 4.1 (on Debian and Ubuntu: sudo apt install libwebkit2gtk-4.1-0). The macOS launcher is unsigned, so the first time you open it, right-click it and choose Open.',
+    a: 'Windows 10 and 11, 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later, current Arch), and macOS on Intel, or Apple Silicon through Rosetta. The Linux launcher shows its window with WebKitGTK 4.1 (on Debian and Ubuntu: sudo apt install libwebkit2gtk-4.1-0). The macOS launcher is unsigned, so the first time you open it, right-click it and choose Open.',
   },
   { q: 'Do I need to buy Minecraft?', a: 'Yes. The launcher only works for a Microsoft account that owns Minecraft: Java Edition, and the client checks it again before it opens.' },
+  { q: 'Do I need Java installed?', a: 'No. Falcon is a native C++ program with no JVM. It does read the files of a copy of the game you own — the launcher downloads the assets for you — but it never starts Java.' },
   {
     q: 'What does the launcher download?',
     a: 'The game’s pictures, sounds and languages from Mojang’s own servers, for your account, and Falcon’s data tables (about 2.4 MB, a zip on this project’s GitHub release) which it checks against a hash it carries. The tables are derived from the game’s data: block and item numbers, shapes, facts. No textures, sounds or code.',
