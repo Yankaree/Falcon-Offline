@@ -67,8 +67,9 @@ static std::string nextValue(int& i, int argc, const char* const* argv) {
 
 std::string usageText() {
     return "Usage: Falcon [options]\n"
-           "  --assets <dir>          Unpacked game assets (the folder that contains 'minecraft/').\n"
-           "                          Default: $FALCON_ASSETS_DIR, then the newest 26.3 assets another launcher has unpacked (development).\n"
+            "  --assets <dir>          Unpacked game assets (the folder that contains 'minecraft/').\n"
+            "                          Default: $FALCON_ASSETS_DIR, then the Falcon launcher's %LOCALAPPDATA%\\Falcon\\game\\26.3\\assets,\n"
+            "                          then the newest 26.3 assets another launcher has unpacked.\n"
            "  --size <W>x<H>          Initial window size (default 854x480)\n"
            "  --capture <file.png>    Save one frame as a PNG and exit\n"
            "  --capture-after <s>     Seconds to run before capturing (default 4)\n"

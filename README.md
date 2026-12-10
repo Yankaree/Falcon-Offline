@@ -69,11 +69,15 @@ On startup it looks for assets in this order:
 
 1. `--assets <dir>`
 2. the `FALCON_ASSETS_DIR` environment variable
-3. on Windows, the newest `26.3\assets` tree that a launcher has already unpacked under `%APPDATA%` (a fallback for development; the Falcon launcher passes `--assets` itself)
+3. the Falcon launcher's own install, `%LOCALAPPDATA%\Falcon\game\26.3\assets` (it downloads and
+   unpacks the game there; the data tables sit next to it), so running `Falcon.exe` directly works
+   after the launcher has installed the game
+4. on Windows, the newest `26.3\assets` tree that another launcher has already unpacked under
+   `%APPDATA%` (a fallback for development)
 
 A plain `.minecraft` folder is not enough: the title screen needs the button sprites, logo, font
 sheets and `en_us.json`, which the launcher keeps inside the client jar rather than in
-`.minecraft/assets`.
+`.minecraft/assets` (that tree is packed `indexes`/`objects`, not the unpacked files).
 
 ## Build and run
 
