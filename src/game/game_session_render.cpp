@@ -333,9 +333,13 @@ std::vector<std::string> GameSession::debugLines() const {
     lines.push_back(format("Time: %lld (day %lld), moon phase %d", dayTime_ % daycycle::kTicksPerDay, dayTime_ / daycycle::kTicksPerDay, daycycle::moonPhase(dayTime_)));
     lines.push_back(format("RAM: %.0f MB  block data %.1f MB", megabytes(processWorkingSetBytes()), megabytes(s.levelBytes)));
     lines.push_back(format("GPU: meshes %.1f MB, textures %.2f MB", megabytes(s.meshBytes), megabytes(s.textureBytes)));
-    if (services_.options.lodsEnabled && renderer_.lodStats().tilesLoaded + renderer_.lodStats().tilesBuilding > 0) {
+    if (services_.options.lodOverlay && services_.options.lodsEnabled && renderer_.lodStats().tilesLoaded + renderer_.lodStats().tilesBuilding > 0) {
         const LodStats lod = renderer_.lodStats();
+        const double realPercent = lod.totalColumnsDrawn > 0 ? 100.0 * static_cast<double>(lod.realColumnsDrawn) / static_cast<double>(lod.totalColumnsDrawn) : 0.0;
         lines.push_back(format("LODs: %d tiles drawn of %d (%d building), %d levels, %.1f MB", lod.tilesDrawn, lod.tilesLoaded, lod.tilesBuilding, lod.levels, lod.megabytes));
+        lines.push_back(format("LOD source: %d real (%d full, %d partial), %d pred, %ld/%ld real columns (%.1f%%), cell %d, %d summaries",
+                               lod.realTilesDrawn, lod.fullRealTilesDrawn, lod.partialRealTilesDrawn, lod.predictedTilesDrawn, lod.realColumnsDrawn, lod.totalColumnsDrawn, realPercent,
+                               lod.detailCellMin, lod.realSummaries));
     }
     lines.push_back(format("Chunk cache: %zu chunks, %.1f MB", s.cachedChunks, megabytes(s.cacheBytes)));
     (void)eye;

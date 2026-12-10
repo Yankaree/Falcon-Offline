@@ -58,6 +58,47 @@ void testLodSurface(const GameData& gd, const falcon::BlockRegistry& registry) {
     CHECK(direct <= residual);  // the probes (from a guess) read the real height of every column: what the far LODs are made of
 }
 
+// The trees a distant forest is drawn from (worldgen/lod_trees.hpp) are the trees the decoration puts in the chunks: for every tree of a region, the LOD's decision at its
+// trunk (and at the columns of its crown) is the tree the decorator placed, with the decorator's own height and kind. If this drifts, the LOD forest and the chunk forest part.
+void testLodTrees(const GameData& gd, const falcon::BlockRegistry& registry) {
+    constexpr std::int64_t kSeed = 12345;
+    std::string error;
+    std::shared_ptr<const OverworldGenerator> gen = OverworldGenerator::create(gd.root, registry, kSeed, error);
+    CHECK(gen != nullptr);
+    if (!gen) return;
+    const falcon::Decorator decorator(*gen, registry, kSeed);
+    std::vector<falcon::worldgen::LodTrees> facts(gen->biomes().size());
+    for (std::size_t i = 0; i < facts.size(); ++i) facts[i] = decorator.treeFacts(static_cast<falcon::worldgen::BiomeId>(i));
+    const falcon::worldgen::LodSurface lod(gen, facts, {}, kSeed);
+    const auto spawn = gen->findSpawn();
+    const int baseX = static_cast<int>(std::floor(spawn.x)) >> 4, baseZ = static_cast<int>(std::floor(spawn.z)) >> 4;
+    long crownColumns = 0, overLeaves = 0, leafColumns = 0, crownsOverLeaves = 0;
+    std::set<std::string> leafNames;
+    for (const char* leaf : {"oak_leaves", "birch_leaves", "spruce_leaves", "acacia_leaves", "jungle_leaves", "cherry_leaves", "dark_oak_leaves"}) leafNames.insert(leaf);
+    for (int cz = baseZ; cz < baseZ + 3; ++cz) {
+        for (int cx = baseX; cx < baseX + 3; ++cx) {
+            falcon::worldgen::ChunkExtras extras;
+            const std::shared_ptr<falcon::Chunk> chunk = gen->generate(cx, cz, extras);
+            decorator.decorate(*chunk, cx, cz, extras);
+            const falcon::worldgen::LodGrid grid = lod.grid(cx * 16, cz * 16, 1, 16, falcon::worldgen::LodMode::Direct);
+            for (int z = 0; z < 16; ++z) {
+                for (int x = 0; x < 16; ++x) {
+                    bool leaves = false;
+                    for (int y = 64; y < 319 && !leaves; ++y) leaves = leafNames.count(registry.type(chunk->at(x, y, z)).name) != 0;
+                    const falcon::worldgen::LodColumn& c = grid.at(x, z);
+                    if (leaves) ++leafColumns;
+                    if (c.canopy >= 2) ++crownsOverLeaves, crownColumns += leaves;  // (a crown's centre: 2 or more blocks of leaves over the ground)
+                    if (leaves) ++overLeaves;
+                }
+            }
+        }
+    }
+    std::printf("  lod trees: %ld leaf columns of the chunks, %ld over a crown the LODs draw; %ld crown points, %ld over leaves\n", leafColumns, overLeaves, crownsOverLeaves, crownColumns);
+    CHECK(crownsOverLeaves > 0);
+    CHECK(overLeaves * 10 >= leafColumns * 8);  // the LODs cover most of a forest's leaves with crowns
+    CHECK(crownColumns * 10 >= crownsOverLeaves * 9);  // and a crown the LODs draw stands on leaves the decoration really placed
+}
+
 // The carvers and the ores (worldgen/underground.hpp): caves cut into the rock and join across chunk borders, lava lies at the bottom of them, the ores appear in their
 // stone and deepslate variants, and a chunk is the same however often it is made.
 void testUnderground(const GameData& gd, const falcon::BlockRegistry& registry, const OverworldGenerator& plain) {
@@ -303,6 +344,7 @@ int main() {
                     testFluidTracking(gd, *registry, *gen);
                     testUnderground(gd, *registry, *gen);
                     testLodSurface(gd, *registry);
+                    testLodTrees(gd, *registry);
                     performanceReport(gd, *registry);
                 }
             }

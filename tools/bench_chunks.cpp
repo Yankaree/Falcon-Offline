@@ -247,7 +247,7 @@ int main(int argc, char** argv) {
         const LodTileBench kinds[] = {
             {"near   cell  1 direct     ", 1, falcon::worldgen::LodMode::Direct},
             {"middle cell  8 residual   ", 8, falcon::worldgen::LodMode::Residual},
-            {"far    cell 32 approximate", 32, falcon::worldgen::LodMode::Approximate},
+            {"far    cell 32 residual   ", 32, falcon::worldgen::LodMode::Residual},
         };
         const int counts[] = {512, 1024, 2048, 4096};
         const unsigned lodThreads = std::max(1u, threads);

@@ -327,8 +327,8 @@ void buildPages(VideoSettingsModel& m, ScreenServices& services, const std::func
 
     // ---- LODs: the terrain beyond the loaded chunks ----
     b.toggle(2, 0, "LODs",
-             "Draws simplified terrain, as blocky columns with the block textures, beyond the loaded chunks, out to the LOD Distance. It is worked out from the world's seed: no chunks "
-             "are generated for it. Only the surface is drawn, never caves.",
+             "Draws simplified terrain, as blocky columns with the block textures, beyond the loaded chunks, out to the LOD Distance. Close to the loaded chunks it is built from real "
+             "columns (see Real Terrain Distance), further out from the world's seed. Only the surface is drawn, never caves.",
              Impact::High, &GameOptions::lodsEnabled, true);
     {
         const auto lodsOn = [](const GameOptions& g) { return g.lodsEnabled; };
@@ -345,6 +345,26 @@ void buildPages(VideoSettingsModel& m, ScreenServices& services, const std::func
                                    "loaded chunks.\nFull Detail: the finest columns (down to a block), the closest to the real terrain. Needs a fast processor to fill in.",
                                    Impact::High, {"Low Detail", "Medium Detail", "Full Detail"}, &GameOptions::lodDetail, true);
         strength.enabled = lodsOn;
+        // Real Terrain Distance (GameOptions::lodRealRadius): how far the LODs are built from real chunks rather than from the
+        // seed. The chunk workers make the chunks of that ring in the background and only their compact LOD columns are
+        // kept, so a column here is exactly the column the chunk has when the player walks up to it: real trees, real ground,
+        // real material. It is the difference between a guess and the terrain.
+        static constexpr int kRealSteps[] = {0, 16, 24, 32, 48, 64, 96};
+        const auto radiusOf = [](GameOptions& g, int v) { g.lodRealRadius = kRealSteps[std::clamp(v, 0, 6)]; };
+        const auto stepOf = [](int r) {
+            int best = 0;
+            for (int i = 0; i < 7; ++i) if (r >= kRealSteps[i]) best = i;
+            return best;
+        };
+        const auto nameOf = [](int v) { return v <= 0 ? std::string("Off (the seed alone)") : std::to_string(kRealSteps[std::clamp(v, 0, 6)]) + " chunks"; };
+        Option& real = b.range(2, 0, "Real Terrain Distance",
+                               "How far out the LODs are built from real chunks: the game makes the chunks of that ring in the background and keeps only their compact LOD columns, so the "
+                               "terrain beyond the loaded chunks shows the real trees, the real ground and the real material instead of a guess. They are also kept in the world's folder, "
+                               "so a place is generated once: flying back to it is a file read, not the work again.\nOff: the LODs are the seed's prediction alone. The steps cost memory "
+                               "and a first visit's background work, never frames.",
+                               Impact::High, 0, 6, [stepOf](const GameOptions& g) { return stepOf(g.lodRealRadius); },
+                               [radiusOf](GameOptions& g, int v) { radiusOf(g, v); }, nameOf, false);
+        real.enabled = lodsOn;
     }
 
     // ---- Sky: what is drawn above the horizon ----

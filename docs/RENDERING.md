@@ -89,14 +89,26 @@ Medium or Full Detail). The three are saved as lodsEnabled, lodChunkRadius and l
 * **Where the heights come from: no chunk is generated for a LOD.** The **near circle** (a little past the loaded chunks) reads the exact height of every column (*Direct*,
   OverworldGenerator::surfaceHeightNear: the real search on every 4th column, the others from the interpolation corrected by the column just made): 15-16 microseconds a column at
   1-block cells, mean error 0.8 blocks, 98% within 4. The **middle** is *Residual*: the preliminary surface plus the real height difference on every 4th column, interpolated (6-7 microseconds a column, mean error 1.7-2.8 blocks, 89-92%
-  within 4, land drowned 0.0-0.6%). The **far end** is *Approximate*: the preliminary surface on a 4-column grid, interpolated (1.2-1.7 microseconds a column, mean error 8-11
-  blocks): a shape for the horizon, not the ground. The colour's biome lookup is cached per coarse place (one cell near, two in the middle, four far) because a biome is 2.5
+  within 4, land drowned 0.0-0.6%). The **far end** also reads real heights (*Residual* again, but a node every sixteenth cell instead of every eighth, about 3
+  microseconds a column): the preliminary surface alone smoothed a mountain into a ridge of mush. (The old *Approximate* mode — the preliminary surface on a 4-column grid,
+  interpolated — stays only as the coarse stand-in that covers the gap while a tile is made.) The colour's biome lookup is cached per coarse place (one cell near, two in the middle, four far) because a biome is 2.5
   microseconds and many columns share one. The old *Chunk* mode (whole chunks, 16 microseconds a column, mean error 0.4) stays in `falcon_bench_chunks` to compare, but the renderer
   no longer uses it. The colour is the biome's (grass tint from its climate, sand, snow where it is cold at that height, rock above the trees, the water's own colour and depth), with a few
-  percent of lightness varying from cell to cell. Trees generate in natural clusters forming rounded 5x5 crowns that merge into continuous forest canopies (rather than noisy isolated 1-block spikes).
+  percent of lightness varying from cell to cell. **The trees of a forest are the chunks' own trees**, and not a lookalike made from the biome's tree count: the decoration of a chunk
+  and the LODs both ask `worldgen/lod_trees.hpp` where a tree stands (a candidate at every column whose hash no tree within two blocks beats, a tree where the biome's density lets it
+  through), what kind it is and how high its crown reaches, and the LODs draw that crown column for column (`lodTreeCrown`: the decoration's own blobs, the spruce's cone, the acacia's
+  table), so the forest far away is the forest the player walks into. A crown's side is its leaves over the trunk's wood, so the trees of a forest's edge read as trees. A far cell
+  (more than 8 blocks wide) is wider than a crown: it is leaves where its own place falls inside the share of ground the trees cover (`lodTreeCoverage`), so the canopy's edge, its
+  clearings and its density stay at a distance without a walk over forty crown columns a cell. `falcon_worldgen_chunk_tests` holds the two together: every leaf column of 9 decorated
+  chunks (1879) is under a crown the LODs draw, and 98% of the LODs' crown centres stand on the decoration's leaves.
 * **No cracks.** Quads of different sizes meet along T-junctions, and the rounding of their edges left pinholes through which the sky showed. Every vertex says which corner of its quad it is (Vertex::face, from bit 3) and the vertex shader grows the quad by a sub-pixel margin (`min(0.04, 0.005 + 0.00002 * dist)`) in its own plane without distorting mountain silhouettes.
-* **Ambient occlusion & cliff shading.** The vertex shader darkens the base of cliff walls (corners 0 and 3) by an ambient occlusion factor (0.82), producing smooth vertical shading and depth in mountain valleys like Distant Horizons.
-* **Atmospheric exponential fog.** Fog uses an exponential-squared curve (`1.0 - exp(-fogNorm^2 * 3.5)`) beginning right past the loaded chunk border, giving distant terrain realistic atmospheric haze without a harsh linear fog wall. Water features subtle horizon fresnel reflections and vibrant biome water coloring.
+* **Ambient occlusion & cliff shading.** The vertex shader darkens the base of cliff walls (corners 0 and 3) by an ambient occlusion factor (0.82), producing smooth vertical shading and depth in mountain valleys like Distant Horizons. The tops take their shade from the ground round them (LodSurface::shadeOf, gentle: a cell in a pit or at the foot of a wall is a little darker than one on a ridge), because a light from one fixed direction
+  neither follows the time of day nor the brightness option; a fixed-sun slope light painted the fine cells next to the chunks with dark speckles.
+* **Haze only at the far end.** The near and middle distance are not hazed at all (where the cells are still sharp enough to be looked at), and the last ~40% of the range fades
+  smoothly into the sky's own colour, so the horizon dissolves instead of the whole field wearing a milky veil. (It used to be `1.0 - exp(-fogNorm^2 * 3.5)` from the chunk border out,
+  which washed out everything past the chunks.) Water keeps a subtle fresnel highlight near the horizon.
+* **The grain of the ground.** A per-cell brightness variation of a few percent (a hash of the cell's place, in the shader) breaks up a field of wide flat cells: the mip maps of
+  the block pictures have averaged their texture away at that distance, and without this a 16-block-cell hillside is one flat sheet of one colour.
 * **Zoom: a spyglass makes the chunks it looks at.** What is far is a LOD, and a spyglass (field of view x 0.1) shows it ten times as big, where the LOD's flat columns and the
   haze are all there is to see. While the spyglass is up (GameSession::update, singleplayer only) WorldRenderer::setZoom is told where the camera looks and how wide the view is,
   and the chunks beyond the render distance whose middle lies in that cone (the view's half-angle plus 5 degrees, plus a chunk's own width) out to 10 x the render distance (at most
@@ -126,13 +138,75 @@ Medium or Full Detail). The three are saved as lodsEnabled, lodChunkRadius and l
   world's light map (so LODs follow the time of day and the brightness option like the chunks). Leaf holes are the dark inside of the tree. Vertex: x, y, z, picture, tint, face (12 bytes).
 * **What a cliff shows.** The wall of a column is cut into bands by what the ground is made of (LodColumn::ground, from the biome and the height), each its own block's picture: the
   topmost block (a grass block's side), three blocks of earth (dirt; sand over sandstone; terracotta; snow over rock or over earth), then stone and, under y 4, deepslate; bare rock is stone
-  all the way. A forest column stands on its ground: its leaves are the first band (LodColumn::canopy, ::tree). A wall costs a quad a band (at most kMaxBands = 6), about a third more
-  video memory than flat walls (95 MB for 900 tiles at Medium, 256 chunks).
+  all the way. **A real column's wall is its own runs instead** (LodBand, built by `LodSurface::realColumn` from the summary's LodRealBand list): the blocks the chunk really has, as their
+  own pictures, air and plants skipped, read 40 blocks down from the surface. A run still going at that depth limit is marked with `kLodRealBandToTheBottom` and the mesher draws it all the way
+  down (under 40 blocks of a cliff face the material is stone, whatever the run was) — a spike's packed ice, the trunk standing under a crown at its true depth, the true depth of the earth
+  over the stone. Two endings are **not** marked: a walk that ran out of its 6 runs stopped in the middle of the profile, where the run it stopped on (an ore, a thin earth layer) says nothing
+  about what is 30 blocks lower, and a walk that ended in a gap knows the gap's real height (a cave mouth); both keep the thickness the sample measured, and the mesher's own stone/deepslate
+  rule fills below them. Marking them was the old behaviour and it is what put holes in cliffs: measured over the client's summaries at a mountain pose, 2136 blocks of wall were drawn from a
+  stretched run and 1910 of them (89%) were a **gap** — a hole up to 58 blocks tall down the face of a cliff. With the ending respected, 12 such blocks are left at that pose and the
+  `wallBands` stone fallback fills the wall below the sample; the change costs no bytes. A predicted column has no blocks to sample, so it keeps the family layering above. A forest column stands on its
+  ground: its leaves are the first band (LodColumn::canopy, ::tree). A wall costs a quad a band (at most kMaxBands = 6), about a third more video memory than flat walls (95 MB for 900 tiles
+  at Medium, 256 chunks). The runs are most of a summary's size: ~54 bytes a column, ~13.8 KB a chunk. Deepening the sample instead (8 runs, 56 blocks) would cost +12 bytes a column
+  (LodRealBand 6 -> 8 bytes, LodRealColumn 54 -> 66, ~18.6 KB a chunk, ~+29 MB at the 6000-summary cap) and would not remove the cause: half of all columns run out of runs before 40 blocks,
+  so the walk's ending, not its depth, is what the wall has to respect.
+* **What the bands cost.** At the stage-1 test pose (193 tiles, 377 summaries) the band path draws **fewer** triangles than the family layering: 811406 against 813774 with
+  `FALCON_LOD_NO_BANDS=1`, for 44.0 MB against 44.1 (a gap run draws no wall at all, which more than pays for the extra steps). Frame time was measured with `--bench 6` on this
+  build (a 6 s flight from 0,140,0,0,25, RD 8, `FALCON_NO_PACING=1`), three runs each way: GPU time of the world pass averaged 3.97 ms both ways (p50 4.26 off, 4.08 on), p50 frame
+  time 15.0 against 16.0 ms, CPU work per frame p50 3.20 against 3.33 ms. The long tails (600 ms stalls while new chunks stream in) move the averages by more than the bands do — the
+  slowest run of all six was a bands-off one — so the honest reading is: no measurable steady-state cost, a small main-thread cost while tiles are built (`resolveLodLayers`), and
+  no run merging was needed (the rule was to merge at >15%; nothing that is not stall noise came near it). The Vulkan backend draws the same 811406 triangles at the same pose.
+* **How the light of a real column is used.** `LodRealColumn::sky`/`block` are the chunk's own light **one block above the column's top** — which is the right cell to read (light does not enter a solid block) but, on open
+  ground, is sky light 15 for *every* column: over 98304 real columns of a run, 100% were 15, so this light alone is a constant and changes nothing. It is therefore combined with the neighbour relief the predicted
+  field uses (`LodRenderer::lightOf`: the count of neighbours that stand higher, 255 - 22 each) and turned into brightness by the game's own light map formula (`assets/shaders/core/lightmap.fsh`:
+  `sky/(4 - 3*sky) + (block/(4 - 3*block))*1.4`, block light warm, clamped to 1), not by the linear `level/15` it used at first (level 12 is 0.5 in the game, 0.8 linear; level 7 is 0.18 against 0.47). The light's hue
+  (warm for block light) is folded into the column's and its runs' tints. What the LOD cannot have is a *per-face* light: the chunks light every face by the block in front of it, which needs the light volume, not one
+  sample per column — so LOD cliffs and forests keep their neighbour relief instead. The fragment shader still multiplies by one fixed light-map texel (sky 15, block 0), which is what carries the time of day and the
+  Brightness option; a run's own light would need a per-vertex light coordinate (one more byte a vertex).
+* **Real Terrain Distance: columns from the real generator, kept on disk.** A summary exists only for chunks the client has loaded (a ring of ~176 blocks at RD 8), so everything the player sees
+  further out used to be the *predicted* surface: biome colour, a height and a fake relief. That is the whole distance between Falcon's LODs and Distant Horizons', whose LODs are built from real
+  chunk data and stored, so its near field shows real trees, real material and real strata. Falcon now does the same, as an option (`GameOptions::lodRealRadius`, "Real Terrain Distance", 0 or
+  16/24/32/48/64/96 chunks, default 32): the chunk workers generate the chunks of that ring through the *same* generator and decorator (and apply the save's edits), the worker makes the chunk's
+  compact summary exactly as it does for a loaded chunk, and the chunk itself is dropped — the LOD store keeps the summary for the tiles and `world::LodStore` writes it to the world's folder
+  (`<world>/lod/r.<x>.<z>.lod`: 16 x 16 chunks a region, a header, a fixed index and the raw summary bytes, so a read is a memcpy). A column here is therefore identical to the column the chunk
+  will have when the player walks up to it, so there is no seam where real chunks begin. The fill asks for at most 48 chunks a frame, behind every real chunk, so the player's own ring is never
+  delayed, and a region is read or written whole (a chunk-at-a-time read costs an open and an index parse each).
+  Measured at RD 8, 32 chunks, one pose: first visit **2832 chunks in 8.0 s (353 a second, 19 ms of terrain and 1.2 ms of decoration a chunk on ~10 workers)**, 42 MB of region files;
+  second visit **3209 summaries in 0.3 s (11 600 a second), no chunk generated**, and the picture is the same one (same 193 tiles, 112 real, 862 232 against 862 210 triangles, frame diff RMS 3.4 =
+  cloud drift only). The folder is a cache with a ceiling of 512 MB (the oldest regions go first; what is dropped is made again later); the summaries in RAM are capped by
+  `kKeepRealSummaries` (14 000, ~190 MB — a 64-chunk ring fits), and anything the cap lets go comes back from the folder as a file read. `FALCON_LOD_FILL=<chunks>` overrides the option for tests
+  (0 turns it off); the folder is written only when the world may be saved (`FALCON_SAVE=1` in a test run). `tests/test_lod.cpp` covers the format (write, read back byte for byte, the region
+  merge, a newer summary winning).
+* **A summary outlives its chunk.** A chunk that has been generated once leaves its LOD summary behind when it unloads (the LODs keep their own copy, so the field does not fall back to the
+  predicted surface when the player flies away and back). The cap that kept real columns out of every tile but the two finest levels is now a cell width (kMaxRealCell = 16 blocks), so wherever
+  the player's chunks have been generated the tiles drawn there are the real ones. The store is trimmed by distance when it grows past kKeepRealSummaries (6000, ~83 MB), a few hundred at a time every 32 frames. The light
+  a real column carries is the chunk's own sky/block light **one block above its top** (`LodRealColumn::sky`, WorldRenderer::applyLight/refreshRealSummary): light does not enter a solid block,
+  so a column read at its top block was at level 0 and every re-lit real column of a valley was drawn black (a whole river was a black gash in the field until this was fixed).
+* **What a LOD column costs to make (the seedgen profile).** `FALCON_PROFILE_WORLDGEN=1` on `falcon_bench_chunks` splits a generated chunk (the fill's unit of work) as: **biomes 2.0 ms, density 2.8,
+  aquifer fill 1.4, surface rules 2.7, caves+ores 1.3, chunk build 0.1** — 10.3 ms in the bench, 18-19 ms per chunk in the live game (contention). The LOD summary reads only the top 40
+  blocks of each column and the trees, so a Distant-Horizons-style lean path would compute the density volume and the biome grid **only for a band around the surface** (the preliminary
+  surface gives the band, with a margin), skip the underground stage, and leave everything it does not read as air: about 4-5 ms a chunk, i.e. 2-3 times the current rate. It must produce
+  the same top 40 blocks and the same trees as the full chunk, so it needs its own test that compares the summaries of both paths chunk for chunk (and `test_worldgen_chunks` guards the
+  full path's hashes) — that is the next piece of work, not a tweak.
+* **Depth precision from high up.** The world pass's far plane grows with the camera's height (`farPlaneFor`, so the ground below is still in view), and with the 5 cm near plane
+  the depth buffer's resolution at 300 blocks falls to `300^2 / (0.05 * 2^24)` ≈ 0.1 blocks — two surfaces a snow layer apart (0.125 blocks) then fight: that is the
+  z-fighting reported from high up. It reproduces with the LODs switched off, so it is the chunk pass, not the LODs. The near plane now follows the far one **above y 256 only**
+  (`clamp(far / 4096, 0.05, 0.25)`, 12 cm from 400 blocks up): at that height nothing can be within 12 cm of the eye, so nothing is clipped, and the ground pass is untouched
+  (near stays 5 cm). The real cure would be a reversed-Z depth buffer or a logarithmic one; this is the cheap mitigation. Verified: the ground pose is unchanged (RMS 2.8 =
+  cloud drift); the high pose could not be verified by capture — two runs of the *same* build differ there by RMS 47 (something in that pose is not deterministic yet),
+  which is larger than the artefact being measured.
+  * (For completeness, the depth maths: a 24-bit fixed depth over [near, far] resolves `d^2 / (near * 2^24)` at distance `d`. Radius 8 on the ground is far 288: 0.06 blocks at
+    200 blocks. From 400 up, far is 483 and it is 0.19 blocks at 300 — past the 0.125 of a snow layer.)
+* **Known issue: single-pixel dark dots on bright LOD ground.** At LOD distances a handful of pixels per frame (≈78 in one 854x480 capture of a snow-capped ridge) are
+  single, very dark, olive pixels on the tops. Ruled out by measurement: the size of the sub-pixel quad growth (three times bigger changes nothing), the leaf-hole darkening
+  (`t.a < 0.25`), and the LOD pass's own depth range (near = 0.4 * chunk distance, so its precision at 900 blocks is ~0.001 blocks). Switching the growth off makes it much
+  worse (281 dots, nearly black) — so the growth seals most of them, and what is left is a seam artefact of some other kind. Next step: a debug mode that paints cells whose
+  top quad is missing, or that writes the layer index as a colour, to find what the pixel behind is.
 * **Which cells where.** Tiles are 32 x 32 cells. A quadtree splits a tile while its cell would be more than k times its distance wide: Low Detail k = 1/40 (cells from 8 blocks), Medium
   k = 1/100 (from 2), Full k = 1/200 (from 1: the cells next to the chunks are blocks). So the cells double in width each time the distance doubles, and a radius of 8192 chunks is
   nine levels of detail and a few hundred tiles (23 MB at Low).
-* **Making them, nearest first.** The world's worker pool makes the tiles in three circles: the near one (exact heights), the middle (*Residual*) and the far end (*Approximate*).
-  Every wanted tile first gets a coarse stand-in three levels up (*Approximate* too) so the horizon is covered at once; then the tile itself. The queue orders the near stand-in, the
+* **Making them, nearest first.** The world's worker pool makes the tiles in two zones: the near one (exact heights) and the rest (*Residual*, corrected).
+  Every wanted tile first gets a coarse stand-in three levels up (*Approximate*) so the horizon is covered at once; then the tile itself. The queue orders the near stand-in, the
   near tile, the middle stand-in, the middle tile, the far stand-in, the far tile; a finished tile is meshed there (a run of cells with the same top and colour is one quad: a calm
   sea is a few quads) and put on the GPU by the main thread within a budget, **nearest-first** (the results carry their priority), so the hot circle is what is on the GPU. Tiles
   are kept while they might be wanted again, within a budget of vertices. While tiles are missing, every core but one of them makes tiles (lodWorkerCount).
@@ -148,10 +222,14 @@ Medium or Full Detail). The three are saved as lodsEnabled, lodChunkRadius and l
   itself have LODs (not a server's).
 
 Measured (hidden, 10 threads, `falcon_bench_chunks --lod-bench --threads 10`, tiles of 32 x 32 cells, seedgen + mesh): the **near** *Direct* 512/1024/2048/4096 = 1.6 / 2.8 / 5.5 /
-10.8 s; the **middle** *Residual* 0.73 / 1.44 / 2.85 / 5.69 s; the **far** *Approximate* 0.13 / 0.26 / 0.52 / 1.04 s. In the game (`--bench 8`, LODs 256, render distance 8, 12
+10.8 s; the **middle** *Residual* 0.73 / 1.44 / 2.85 / 5.69 s. In the game (`--bench 8`, LODs 256, render distance 8, 12
 logical processors): 754 tiles loaded (4 building), 198 drawn, 5 levels, 66.6 MB, 4.0 ms a worker job, 0.4 ms of main-thread update. OpenGL and Vulkan draw the same picture (RMS 0.23
 of 255). The tests: falcon_lod_tests (the mesher), falcon_worldgen_chunk_tests (the heights against real chunks); `falcon_bench_chunks --lod-bench --threads N` prints the cost and
 the error of each way of getting a height, and the per-zone cost of 512 / 1024 / 2048 / 4096 tiles and their meshes.
+
+Aids for looking at the LODs by hand, each an A/B that changes nothing in the world or the options: `FALCON_LOD_DEBUG_SOURCE=1` paints every column by where it came from (real red,
+predicted blue); `FALCON_LOD_NO_BANDS=1` builds every wall from the biome family's layering, as before the columns carried their own runs; `FALCON_LOD_PREDICTED=1` leaves the real
+summaries out altogether (the predicted-only LODs).
 
 ## Video Settings > Developer
 

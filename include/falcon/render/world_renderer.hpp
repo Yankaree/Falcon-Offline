@@ -10,6 +10,7 @@
 #include "falcon/util/priority_pool.hpp"
 #include "falcon/world/chunk.hpp"
 #include "falcon/world/chunk_cache.hpp"
+#include "falcon/world/lod_store.hpp"
 #include "falcon/world/mesher.hpp"
 #include "falcon/world/world_save.hpp"
 #include "falcon/world/terrain.hpp"
@@ -200,6 +201,14 @@ public:
     // server's: its terrain is not known here).
     void setLods(const LodSettings& settings);
     [[nodiscard]] LodStats lodStats() const { return lod_ ? lod_->stats() : LodStats{}; }
+    // Where this world's LOD columns are kept on disk (world/lod_store.hpp; usually `<world>/lod`), and whether this run may
+    // write them. Reading always works: a test run still gets a fast second visit.
+    void setLodStore(const std::filesystem::path& worldDirectory);
+    void setLodStoreWritable(bool writable);
+    [[nodiscard]] world::LodStore::Stats lodStoreStats() const { return lodStore_.stats(); }
+    // True while the LOD fill has chunks in flight: the game session then lets the workers run at their loading share
+    // (three quarters of the cores) instead of half, which is what makes the fill fast.
+    [[nodiscard]] bool lodFillActive() const { return lodFillRadius_.load() > 0 && !lodFill_.empty(); }
     // --lod-bench: what making every LOD tile of a radius costs (LodRenderer::bench), with the LODs switched on to do it and no frame drawn.
     [[nodiscard]] LodRenderer::Bench lodBench(double camX, double camZ, int nearChunks, int radiusChunks, int detail, int threads);
     // The Smooth Lighting option: per-corner light and ambient occlusion, or flat per-face light. Changing it re-meshes
@@ -353,9 +362,11 @@ private:
     struct ChunkResult {
         ChunkPos pos;
         std::shared_ptr<Chunk> chunk;
+        // The compact LOD surface of the same chunk, made by the worker that generated it (null when LODs are off).
+        std::shared_ptr<worldgen::LodChunkSummary> summary;
     };
 
-    void requestChunk(ChunkPos pos, float priority);
+    void requestChunk(ChunkPos pos, float priority, bool forTheLods = false);
     void requestMeshes(ChunkPos pos);
     [[nodiscard]] bool neighborsLoaded(ChunkPos pos) const;
     [[nodiscard]] bool neighborsLit(ChunkPos pos) const;  // the chunk and the 8 around it have their light
@@ -376,7 +387,10 @@ private:
     static constexpr int kLeafDetailMargin = 2;
     [[nodiscard]] bool leafLodFor(const SectionKey& key) const;
     void refreshLeafDetail();
-    void acceptChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk);
+    void acceptChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk, std::shared_ptr<worldgen::LodChunkSummary> summary = nullptr);
+    // Replace the real summary of a chunk (its light changed, or an edit changed its blocks) and hand it to the LODs.
+    void publishRealSummary(ChunkPos pos, std::shared_ptr<worldgen::LodChunkSummary> summary);
+    void refreshRealSummary(ChunkPos pos);  // rebuild after an edit, keeping the light the light engine last gave it
     void uploadMesh(MeshResult&& result);
     void dropSections(ChunkPos pos);
     void meshNow(const SectionKey& key);
@@ -396,6 +410,11 @@ private:
     Level level_;
     std::unique_ptr<LodRenderer> lod_;  // (before the pool: the workers that make its tiles are joined first)
     LodSettings lodSettings_;
+    // The real LOD summaries of the loaded chunks (main thread). A worker makes one with the chunk it just generated;
+    // lod_->submitRealChunk() copies the immutable pointer into the LOD renderer's own thread-safe store.
+    std::unordered_map<ChunkPos, worldgen::LodSummaryPtr, ChunkPosHash> realSummaries_;
+    std::unordered_set<ChunkPos, ChunkPosHash> realDirty_;  // chunks whose summary must be made again (edits, LODs turned on)
+    std::atomic<bool> lodRealWanted_{false};  // true while LODs are on: the chunk workers make summaries
 
     ShaderProgram world_;
     ShaderProgram sky_;
@@ -480,6 +499,17 @@ private:
     std::unordered_set<SectionKey, SectionKeyHash> meshPending_;    // asked for and not yet back from the workers (main thread only)
     std::unordered_map<SectionKey, std::uint32_t, SectionKeyHash> meshGen_;  // latest mesh request of each section: older results are dropped
     std::unordered_set<ChunkPos, ChunkPosHash> chunkRequested_;
+    // Chunks asked for only so the LODs can have their columns (see the fill pass in update()): the chunk is dropped, the
+    // summary is kept by the LOD store. Fill radius in chunks, 0: off (GameOptions::lodRealRadius).
+    std::unordered_set<ChunkPos, ChunkPosHash> lodFill_;
+    std::atomic<int> lodFillRadius_{0};
+    // The world's LOD columns on disk (world/lod_store.hpp): the fill writes what it makes here and reads it back next
+    // time, so a place is generated once.
+    world::LodStore lodStore_;
+    long lodFillRead_ = 0;  // summaries the fill took from the store instead of generating (main thread only)
+    // The regions of the LOD folder the fill has already read, this session: a region is read once, whole, and its chunks
+    // are then in the LOD store like any other.
+    std::unordered_set<long long> lodRegionsRead_;
     std::unordered_set<ChunkPos, ChunkPosHash> lightRequested_;                // light job asked for, not applied yet
     std::unordered_map<ChunkPos, std::uint32_t, ChunkPosHash> lightStamps_;     // latest light request of each chunk
     std::unordered_map<ChunkPos, std::uint32_t, ChunkPosHash> editStamps_;

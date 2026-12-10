@@ -54,6 +54,9 @@ bool WorldRenderer::setBlock(int x, int y, int z, Block block) {
                               blockRegistry().state(previous).emission != blockRegistry().state(block).emission;
     if (edits_) edits_->set(x, y, z, block);
     ++blockEdits_;  // the carried light may now reach round a corner, or stop at a wall
+    // The hybrid LOD surface of this chunk is now out of date. It is made again in update(), a few chunks a frame, so
+    // an edit (or a batch of them) never stalls the frame on a full column scan.
+    if (lodRealWanted_.load()) realDirty_.insert(ChunkPos{chunkOf(x), chunkOf(z)});
     const int lx = x & 15;
     const int lz = z & 15;
     const int ly = (y - kMinY) & 15;

@@ -4,6 +4,7 @@
 // (no chunk is generated, no block is placed), and what its top is made of (grass, sand, snow, leaves ...) and the tint of the biome come from the biome, the height and the sea
 // level, so a LOD can be made for any place in a few microseconds a column instead of the milliseconds a chunk takes. The renderer draws it with the block textures.
 
+#include "falcon/worldgen/lod_real.hpp"
 #include "falcon/worldgen/overworld_generator.hpp"
 
 #include <cstdint>
@@ -20,12 +21,14 @@ enum class LodPredictor : std::uint8_t {
     Density,      // the final density point-sampled downward from there (what a chunk would hold, to a block, caves apart), for the near ones
 };
 
-// What a biome grows, as far as a distant forest needs to be drawn: how many trees a chunk has, the kind of the commonest (0 none, 1 oak, 2 birch, 3 spruce, 4 acacia,
-// 5 jungle, 6 cherry, 7 dark oak) and its usual height. The decorator knows (Decorator::treeFacts); the surface only uses the numbers.
+// What a biome grows, as far as a distant forest needs to be drawn: how many trees a chunk has, the kinds it grows (0 none, 1 oak, 2 birch, 3 spruce, 4 acacia, 5 jungle,
+// 6 cherry, 7 dark oak, in the order the decoration picks them) and the height of the commonest. The decorator knows (Decorator::treeFacts); the surface asks
+// worldgen/lod_trees.hpp for the trees themselves, which the decoration puts in the same places.
 struct LodTrees {
     float perChunk = 0.0f;
     int kind = 0;
     int height = 0;
+    int kinds[3] = {0, 0, 0};
 };
 
 // What the top of the ground is made of, which says what lies under it: the side of a cliff shows the grass, then the dirt, then the stone (render/lod_renderer.cpp).
@@ -34,6 +37,18 @@ enum class LodGround : std::uint8_t { Grass, Sand, Terracotta, Snow, Stone, Myce
 // The game's colour maps (the grass and the foliage picture of the resource pack), asked by temperature and downfall for 0xRRGGBB; empty: the corners of the maps, interpolated.
 struct LodColourMaps {
     std::function<std::uint32_t(float, float)> grass, foliage;
+};
+
+// The runs of material a column keeps, from its surface down, so that the wall of a cliff is built from the column's
+// own profile instead of one guessed layering: a real column's runs are the blocks the chunk really has
+// (worldgen/lod_real.hpp, LodRealBand: a spike's packed ice, the trunk standing under a crown, the true depth of the
+// earth), a predicted column's are empty and its wall keeps the biome family's layering (LodRenderer::wallBands).
+inline constexpr int kLodBands = 6;
+
+struct LodBand {
+    std::uint16_t layer = 0;                 // the picture of the run (a layer of the block texture array)
+    std::uint8_t thickness = 0;              // blocks of this material (255: all the way down)
+    std::uint8_t r = 255, g = 255, b = 255;  // the tint the picture is multiplied by (white: the picture's own colours)
 };
 
 struct LodColumn {
@@ -45,7 +60,20 @@ struct LodColumn {
     std::uint8_t tree = 0;    // the kind of the leaves on top (LodTrees::kind), 0 for bare ground and water
     LodGround ground = LodGround::Grass;
     bool bareSnow = false;    // snow over rock (a mountain top) rather than over earth (a cold plain)
+    std::uint8_t shade = 255; // how the cell sits in the light: the top of a cliff the trees shade, a pit between two hills (the chunks' smooth lighting, 255 = open sky)
     std::uint8_t canopy = 0;  // how many blocks of leaves stand on the ground in this column (height - canopy is the ground)
+    // The hybrid real-chunk columns (worldgen/lod_real.hpp). `topBlock` and `topLayer` are 0 for a predicted column,
+    // which then uses `ground`/`tree` and LodTextures as before; `real` also says that a sea uses its own height
+    // instead of the flat sea level, and that `shade` is the column's real light.
+    bool real = false;
+    bool lava = false;  // a real fluid that is lava: the orange picture, not the sea's
+    std::uint16_t topBlock = 0;
+    std::uint16_t topLayer = 0;
+    std::uint16_t sideLayer = 0;
+    // The material profile of the column (LodBand), from its surface down. Empty (bandCount 0) for a predicted
+    // column, which then has no blocks to show and the mesher builds its wall from `ground`/`tree` as before.
+    std::uint8_t bandCount = 0;
+    std::array<LodBand, kLodBands> bands{};
 };
 
 // How a grid of columns gets its heights.
@@ -63,19 +91,25 @@ struct LodGrid {
     std::vector<LodColumn> columns;
     // i and j run -1 .. cells + 1: the square itself is 0 .. cells.
     [[nodiscard]] const LodColumn& at(int i, int j) const { return columns[static_cast<std::size_t>((j + 1) * side + (i + 1))]; }
+    [[nodiscard]] LodColumn& at(int i, int j) { return columns[static_cast<std::size_t>((j + 1) * side + (i + 1))]; }
 };
 
 class LodSurface {
 public:
     static constexpr int kSeaLevel = 63;
 
-    // `trees` is what each biome grows, by biome id (empty: no forests).
-    explicit LodSurface(std::shared_ptr<const OverworldGenerator> generator, std::vector<LodTrees> trees = {}, LodColourMaps maps = {});
+    // `trees` is what each biome grows, by biome id (empty: no forests); `seed` is the world's, which decides where the trees stand.
+    explicit LodSurface(std::shared_ptr<const OverworldGenerator> generator, std::vector<LodTrees> trees = {}, LodColourMaps maps = {}, std::int64_t seed = 0);
 
     // Thread-safe (the generator's queries are).
     [[nodiscard]] LodColumn column(int x, int z, LodPredictor how) const;
     // The columns of the square of cells x cells cells of `cell` blocks that starts at (originX, originZ), each read in the middle of its cell, plus the ring of columns round them.
     [[nodiscard]] LodGrid grid(int originX, int originZ, int cell, int cells, LodMode mode) const;
+    // One column of a real chunk summary as the renderer's LodColumn (worldgen/lod_real.hpp): the same fields the
+    // predicted columns have, with the real block, height, water/ice/snow/tree, biome tint and light. False for an
+    // all-air column, which the caller leaves predicted.
+    [[nodiscard]] bool realColumn(const LodChunkSummary& summary, int worldX, int worldZ, LodColumn& out) const;
+
     // A band of those columns: rows `firstRow` .. `firstRow + rows - 1` of the grid (row 0 is the first row of the ring, so the rows of the square itself are 1 ..
     // cells), written into `grid`. This is what makes a tile the work of several threads: a tile of the finest cells takes about a tenth of a second to make and the
     // player is looking at the horizon while it is made, so render/lod_renderer.cpp gives each row band to a different worker and meshes the tile when the last one is
@@ -102,10 +136,15 @@ private:
         [[nodiscard]] BiomeId at(const OverworldGenerator& generator, int x, int y, int z, int stride);
     };
     // The colour and the sea of a column whose ground is at `floor`; `varied`: trees and shades.
-    [[nodiscard]] LodColumn paint(int x, int z, int floor, bool varied, BiomeCache* biomes = nullptr, int biomeStride = 1) const;
+    // `cell`: how wide the column is drawn (a cell of a far LOD is wider than a tree, and only some of its columns read: see the trees below).
+    [[nodiscard]] LodColumn paint(int x, int z, int floor, bool varied, int cell = 1, BiomeCache* biomes = nullptr, int biomeStride = 1) const;
+    // The light of a cell as the chunks' smooth lighting leaves it: a cell lower than the ground round it (a pit, the foot of a wall) is shaded, the more so the more of its
+    // neighbours stand higher; a cell that is the highest of its neighbours is open to the sky. 255 is fully lit, as the game counts 0..3 of occlusion over four corners.
+    [[nodiscard]] static std::uint8_t shadeOf(int top, int north, int south, int west, int east);
     std::shared_ptr<const OverworldGenerator> generator_;
     std::vector<Look> looks_;  // by biome id
     std::vector<LodTrees> trees_;
+    std::int64_t seed_ = 0;
 };
 
 }  // namespace falcon::worldgen

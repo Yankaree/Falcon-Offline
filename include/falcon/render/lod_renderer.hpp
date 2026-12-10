@@ -46,6 +46,9 @@ struct LodSettings {
     bool enabled = false;
     int radiusChunks = 128;  // how far out LODs reach, in chunks (kLodMinChunks .. kLodMaxChunks)
     int detail = kLodDetailMedium;
+    // "Real Terrain Distance" (GameOptions::lodRealRadius): the chunks out from the player whose LOD columns come from the
+    // real generator. The world renderer makes those chunks (the LOD fill pass), keeps their summaries, drops the chunks.
+    int realRadiusChunks = 32;
     bool operator==(const LodSettings&) const = default;
 };
 
@@ -56,6 +59,15 @@ struct LodStats {
     long trianglesDrawn = 0;
     int levels = 0;         // how many levels of detail the view uses
     double megabytes = 0.0; // video memory the tiles take
+    // Hybrid real-data diagnostics (worldgen/lod_real.hpp, LodRenderer::submitRealChunk).
+    int detailCellMin = 0;      // the finest cell, in blocks (1 for Medium/Full, 8 for Low); 2 was the old default bug
+    int realSummaries = 0;      // summaries in LodRenderer's store
+    int realTilesDrawn = 0;     // drawn tiles with at least one real column
+    int fullRealTilesDrawn = 0; // ... whose every column is real
+    int partialRealTilesDrawn = 0;  // ... with real and predicted columns
+    int predictedTilesDrawn = 0;    // drawn tiles with no real column
+    long realColumnsDrawn = 0, totalColumnsDrawn = 0;  // columns of the drawn real/hybrid tiles
+    long realVerticesDrawn = 0, predictedVerticesDrawn = 0;  // vertices of those tiles
     // What the LODs cost: the main thread's own time in update() (which tiles to ask for, and the uploads) and in render() (the draw calls) last frame, and the
     // average time one worker spent on one job (a job is a band of a tile's rows: several make one tile at once).
     double updateMs = 0.0, drawMs = 0.0, jobMs = 0.0;
@@ -66,15 +78,16 @@ struct LodStats {
 // The layers of the block texture array (BlockModels) that LODs are drawn with.
 struct LodTextures {
     std::uint16_t grassTop = 0, grassSide = 0, dirt = 0, stone = 0, deepslate = 0, sand = 0, sandstone = 0, snow = 0, snowSide = 0, terracotta = 0, mycelium = 0, myceliumSide = 0,
-                  gravel = 0, water = 0, ice = 0;
+                  gravel = 0, water = 0, ice = 0, lava = 0, log = 0;
     std::array<std::uint16_t, 8> leaves{};  // by LodTrees::kind (0 is not used)
     bool operator==(const LodTextures&) const = default;
 };
 
 class LodRenderer {
 public:
-    // `trees`: what each biome grows, by biome id (Decorator::treeFacts), so that forests are drawn. `models` has the pictures (and the colour maps) the faces are drawn with.
-    LodRenderer(std::shared_ptr<const worldgen::OverworldGenerator> generator, std::vector<worldgen::LodTrees> trees, PriorityPool& pool, BlockModels& models);
+    // `trees`: what each biome grows, by biome id (Decorator::treeFacts), so that forests are drawn; `seed`: the world's, which puts the trees where the decoration does.
+    // `models` has the pictures (and the colour maps) the faces are drawn with.
+    LodRenderer(std::shared_ptr<const worldgen::OverworldGenerator> generator, std::vector<worldgen::LodTrees> trees, std::int64_t seed, PriorityPool& pool, BlockModels& models);
     ~LodRenderer();
     LodRenderer(const LodRenderer&) = delete;
     LodRenderer& operator=(const LodRenderer&) = delete;
@@ -101,6 +114,17 @@ public:
 
     [[nodiscard]] LodStats stats() const { return stats_; }
 
+    // ---- real chunk summaries (worldgen/lod_real.hpp) ---------------------------------------------------------------------------------------------------------
+    // The hybrid LODs draw the chunks that really exist as their exact surface: a chunk's summary (made by a worker
+    // with the chunk it just generated) replaces the predicted columns of the tiles over it. The store is immutable
+    // and thread-safe; a tile made from an older summary is dropped, not drawn over a newer one. `version` must grow
+    // when a chunk is edited or relit.
+    void submitRealChunk(ChunkPos pos, worldgen::LodSummaryPtr summary);
+    void removeRealChunk(ChunkPos pos);
+    void clearRealChunks();
+    // Is a summary of this chunk already in the store? (The fill pass asks, so it does not generate a chunk twice.)
+    [[nodiscard]] bool hasRealChunk(ChunkPos pos) const;
+
     // ---- measuring -------------------------------------------------------------------------------------------------------------------------------------------
     // What making every tile the quadtree wants for a radius costs, with no frame, no queue and no GPU: every tile's columns are read (the mode its distance gives it)
     // and its quads made, split over `threads` threads (1: what one core costs on its own). --lod-bench runs this, to compare one build of the LODs with another.
@@ -115,6 +139,19 @@ public:
 
     // A tile is 32 x 32 cells.
     static constexpr int kCells = 32;
+    // The chunks a tile that reads real columns can touch: its own span plus a one-cell ring. A level-0 tile is 2 x 2
+    // chunks (4 x 4 with the ring), a level-3 one 16 x 16 (18 x 18), so the list is gathered per tile (kMaxRealSnapshotSide
+    // caps it) instead of a fixed 6 x 6; the coarsest tiles, whose cells are wider than a chunk, stay predicted.
+    static constexpr int kMaxRealSnapshotSide = 18;
+    // The widest cell (in blocks) whose tile still reads real columns: 16 a cell, so a level-3 tile at Medium (a
+    // 512-block tile three levels out) is the last one that does. Beyond it a cell is wider than a chunk, and one
+    // column of one chunk would stand for ground that four chunks share.
+    static constexpr int kMaxRealCell = 16;
+    // The most real summaries kept (a summary is ~14 KB, so this is ~83 MB): a chunk the player has been to is the only
+    // accurate LOD data there is, so they outlive the chunk's time in the level, and what is furthest from the camera
+    // goes first. See LodRenderer::trimRealChunks. Raised for "Real Terrain Distance": a 64-chunk ring is 12 800 summaries
+    // (~177 MB), and anything let go here is on disk, so it comes back as a file read rather than being made again.
+    static constexpr std::size_t kKeepRealSummaries = 14000;
     // The most bands a wall has (the canopy, the topmost block, up to two layers of earth or sand, stone, deepslate), and so the most quads of a cell: its top and four such walls.
     static constexpr int kMaxBands = 6;
     static constexpr int kMaxQuadsPerCell = 1 + 4 * kMaxBands;
@@ -133,6 +170,9 @@ public:
     static constexpr std::uint8_t kFlatPictureBit = 32;
     // The columns of a tile as vertices (four to a quad), and the lowest and highest y among them. (Public for the tests.)
     [[nodiscard]] static std::vector<Vertex> buildColumns(const worldgen::LodGrid& grid, int cell, const LodTextures& textures, float& minY, float& maxY);
+    // Softens the real/predicted edge by moving the heights of the columns within two cells of it part of the way
+    // toward the other kind (only the height; materials change at a wall). Public for the tests.
+    static void blendHybrid(worldgen::LodGrid& grid);
 
 private:
     struct TileKey {
@@ -153,6 +193,12 @@ private:
         float minY = 0.0f, maxY = 0.0f; // the height range, skirt included
         std::uint64_t lastUsed = 0;     // the frame that last wanted it
         std::uint64_t drawnFrame = 0;   // the frame it was last put in the draw list (a coarse tile may stand in for several leaves: draw it once)
+        bool building = false;          // a newer copy is being made; the old one (if uploaded) stays on the screen until it arrives
+        bool staleReal = false;         // a real summary under it changed: ask for it again
+        std::uint64_t realStamp = 0;    // the summary versions the vertices were made from
+        bool hybrid = false;            // its last build had real summaries under it
+        bool fullReal = false;          // ... and every column was real
+        int realColumns = 0, totalColumns = 0;  // columns of the last build that came from a real chunk summary
     };
     struct Draw {
         Tile* tile;
@@ -166,6 +212,10 @@ private:
         std::vector<Vertex> vertices;
         float minY, maxY;
         bool dropped = false;  // not made: the camera had moved away from the tile before a worker got to it (the tile is forgotten, and asked for again if it is wanted again)
+        std::uint64_t realStamp = 0;  // the summary versions this result was made from (0: predicted only)
+        bool hybrid = false;
+        bool fullReal = false;
+        int realColumns = 0, totalColumns = 0;
     };
     // What the worker jobs share with the renderer; held by every job, so a job that finishes after the renderer is gone only finds its results dropped.
     struct Shared {
@@ -195,8 +245,14 @@ private:
     // surface, and the far end from the preliminary surface, so the horizon is there almost at once.
     [[nodiscard]] int zoneOf(double distance) const { return distance <= hotBlocks_ ? 0 : (distance <= mediumBlocks_ ? 1 : 2); }
     [[nodiscard]] worldgen::LodMode modeFor(double distance, int level) const;
-    void request(const TileKey& key, double priority, worldgen::LodMode mode);
+    void request(const TileKey& key, double priority, worldgen::LodMode mode, bool replace = false);
     void upload(Result&& result);
+    // The chunk summaries a tile can touch (empty if none, or if this tile's cells are wider than a chunk).
+    [[nodiscard]] bool snapshotReal(const TileKey& key, std::vector<worldgen::LodSummaryPtr>& out, int& baseChunkX, int& baseChunkZ, int& side, bool& full) const;
+    [[nodiscard]] std::uint64_t realStampFor(const TileKey& key) const;
+    void markTilesForChunk(ChunkPos pos);
+    // Past kKeepRealSummaries, the summaries furthest from the camera are let go (never the ones a tile is being made from).
+    void trimRealChunks(double camX, double camZ);
     void evict();
     void releaseAll();
     // Room for `count` vertices in one of the big buffers (a new one when none has it): first fit, the free ranges joined when they touch.
@@ -226,6 +282,10 @@ private:
     std::vector<Buffer> buffers_;
     std::size_t uploadedVertices_ = 0;
     int uploadedTiles_ = 0;  // (kept as it changes: counting them every frame was a walk of every tile made)
+
+    // The real chunk summaries, by chunk (only the finest LOD levels read them). Immutable and replaced under the lock.
+    std::unordered_map<ChunkPos, worldgen::LodSummaryPtr, ChunkPosHash> realChunks_;
+    mutable std::mutex realMutex_;
 
     std::unordered_map<TileKey, Tile, TileKeyHash> tiles_;
     std::vector<Wanted> wanted_;  // the leaves of the quadtree this frame

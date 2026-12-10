@@ -410,6 +410,7 @@ add_library(falcon_core
     src/world/redstone.cpp
     src/world/loot.cpp
     src/world/chunk_cache.cpp
+    src/world/lod_store.cpp
     src/world/raycast.cpp
     src/world/water_fog.cpp
     src/world/fluids.cpp
@@ -442,6 +443,8 @@ add_library(falcon_core
     src/worldgen/underground.cpp
     src/worldgen/nether_carver.cpp
     src/worldgen/lod_surface.cpp
+    src/worldgen/lod_real.cpp
+    src/worldgen/lod_trees.cpp
     src/net/server_pinger.cpp
     src/net/connection.cpp
     src/net/protocol_data.cpp

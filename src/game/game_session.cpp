@@ -315,6 +315,10 @@ GameSession::GameSession(ScreenServices& services, const ResourceManager& resour
     player_.flying = player_.spectator;
     // The world's own save: what the player changed comes back as the chunks are made, and the player stands where they left off.
     savePath_ = services.gameDir / "saves" / info.folder / "falcon_save.dat";
+    // The LOD columns made for this world (the "Real Terrain Distance" fill) are kept beside the save, so a place is
+    // generated once: `<world>/lod`. Reading is always allowed; writing follows the save switch (see setSavingEnabled).
+    renderer_.setLodStore(savePath_.parent_path());
+    renderer_.setLodStoreWritable(savingEnabled_ || std::getenv("FALCON_SAVE") != nullptr);
     renderer_.setEdits(edits_);
     lavaFluids_.setFizz([this](int fx, int fy, int fz) { fizzAt(fx, fy, fz); });
     dims_[0].generator = overworld_;
@@ -682,7 +686,9 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         falcon::log::info("chunks", "%d jobs waiting, %d in flight; per job: terrain %.1f ms, decoration %.1f ms, light %.1f ms, mesh %.1f ms; %zu cached chunks (%.1f MB)", rs.jobsWaiting, rs.jobsInFlight,
                           perJob(rs.terrainTime), perJob(rs.decorateTime), perJob(rs.lightTime), perJob(rs.meshTime), rs.cachedChunks, static_cast<double>(rs.cacheBytes) / 1048576.0);
         if (services_.options.lodsEnabled) {
-            falcon::log::info("lod", "%d tiles drawn of %d loaded (%d being built), %d levels, %ld triangles, %.1f MB", ls.tilesDrawn, ls.tilesLoaded, ls.tilesBuilding, ls.levels, ls.trianglesDrawn, ls.megabytes);
+            falcon::log::info("lod", "%d tiles drawn of %d loaded (%d being built), %d levels, %ld triangles, %.1f MB; real %d (%d full, %d partial), predicted %d, cell %d, summaries %d",
+                              ls.tilesDrawn, ls.tilesLoaded, ls.tilesBuilding, ls.levels, ls.trianglesDrawn, ls.megabytes, ls.realTilesDrawn, ls.fullRealTilesDrawn, ls.partialRealTilesDrawn,
+                              ls.predictedTilesDrawn, ls.detailCellMin, ls.realSummaries);
         }
     }
     if (fpsAccumulated_ >= 0.5) {
@@ -705,7 +711,7 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     renderer_.setGpuTiming(showDebug_ || benchmark_.running);
     renderer_.setSmoothLighting(services_.options.ambientOcclusion);
     renderer_.setCutoutLeaves(services_.options.cutoutLeaves);
-    renderer_.setLods({services_.options.lodsEnabled, services_.options.lodChunkRadius, services_.options.lodDetail});
+    renderer_.setLods({services_.options.lodsEnabled, services_.options.lodChunkRadius, services_.options.lodDetail, services_.options.lodRealRadius});
     {   // A spyglass, or the zoom key of Falcon Extras, looks far, and what is far is a LOD: the chunks it looks at are made and
         // drawn as real chunks while it is up (out to 10 times the render distance, at most 56 chunks), in a cone as wide as
         // the zoomed view.
@@ -725,7 +731,9 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
         const float verticalFov = static_cast<float>(services_.options.fov) * fovModifier_ * pi / 180.0f;
         const float horizontalHalf = std::atan(std::tan(verticalFov * 0.5f) * lastAspect_);
         const float halfAngle = std::max(horizontalHalf, verticalFov * 0.5f) * 180.0f / pi + 5.0f;
-        const int reach = std::min(60, static_cast<int>(std::lround(static_cast<double>(distance) / std::max(0.1, static_cast<double>(fovModifier_)))));
+        // (Falcon Extras > Zoom Reach: how far the zoom's cone of real chunks reaches, at most what the zoomed view can show.)
+        const int reach = std::min(std::clamp(services_.options.zoomReach, 10, 60),
+                                   static_cast<int>(std::lround(static_cast<double>(distance) / std::max(0.1, static_cast<double>(fovModifier_)))));
         // (FALCON_TEST_CONE=<degrees> draws a cone of real chunks of that half-width with the normal view, to put real chunks beside LODs.)
         static const char* const testCone = std::getenv("FALCON_TEST_CONE");
         float coneHalf = 0.0f, coneTurn = 0.0f;  // ("16" or "16,25": half-width, and how many degrees the cone is turned from where the camera looks)
@@ -736,7 +744,11 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
     }
     renderer_.update(player_.x, player_.z, distance, ready_ ? 1.5 : 6.0);
     if (ready_) {  // far tiles are all work for the threads: while some are being made, more of the PC makes them
-        const unsigned workers = services_.options.lodsEnabled && renderer_.lodStats().tilesBuilding > 0 ? lodWorkerCount() : workerCount();
+        // The LOD fill (Real Terrain Distance) is also pure worker work, and it is the slowest thing in the game while it
+        // runs: it gets the same extra share, so a ring fills at three quarters of the PC, not half. It asks for its chunks
+        // behind every chunk the player needs, so a frame is never delayed by it.
+        const bool busy = (services_.options.lodsEnabled && renderer_.lodStats().tilesBuilding > 0) || renderer_.lodFillActive();
+        const unsigned workers = busy ? lodWorkerCount() : workerCount();
         if (workers != renderer_.activeWorkers()) renderer_.setActiveWorkers(workers);
     }
     // (The old idle call to trimWorkingSet() was removed: SetProcessWorkingSetSize(-1,-1) empties every page out of RAM, so the
@@ -821,8 +833,12 @@ void GameSession::update(double dt, bool active, int framebufferWidth, int frame
             };
             if (services_.options.lodsEnabled) {
                 const LodStats lod = renderer_.lodStats();
-                benchmark_.finalStats += format("; LODs: %d tiles drawn of %d (%d building), %ld triangles, %d levels, %.1f MB, %.2f ms a job, %.2f ms update, %d workers",
-                                                lod.tilesDrawn, lod.tilesLoaded, lod.tilesBuilding, lod.trianglesDrawn, lod.levels, lod.megabytes, lod.jobMs, lod.updateMs, lod.workers);
+                const double realPercent = lod.totalColumnsDrawn > 0 ? 100.0 * static_cast<double>(lod.realColumnsDrawn) / static_cast<double>(lod.totalColumnsDrawn) : 0.0;
+                benchmark_.finalStats += format("; LODs: %d tiles drawn of %d (%d building), %ld triangles, %d levels, %.1f MB, %.2f ms a job, %.2f ms update, %d workers; "
+                                                "real %d drawn (%d full, %d partial), predicted %d, real columns %ld/%ld (%.1f%%), cell %d, summaries %d",
+                                                lod.tilesDrawn, lod.tilesLoaded, lod.tilesBuilding, lod.trianglesDrawn, lod.levels, lod.megabytes, lod.jobMs, lod.updateMs, lod.workers,
+                                                lod.realTilesDrawn, lod.fullRealTilesDrawn, lod.partialRealTilesDrawn, lod.predictedTilesDrawn, lod.realColumnsDrawn, lod.totalColumnsDrawn, realPercent,
+                                                lod.detailCellMin, lod.realSummaries);
             }
             benchmark_.workerStats = stage("terrain", s.terrainTime) + "; " + stage("decorate", s.decorateTime) + "; " + stage("light", s.lightTime) + "; " + stage("mesh", s.meshTime) + "; " +
                                      stage("pack", s.packTime);

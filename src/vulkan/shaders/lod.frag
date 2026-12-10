@@ -37,11 +37,19 @@ void main() {
     vec4 t = texture(uTex, vec3(vUv, vLayer), mix(-1.0, 8.0, vFlat));
     vec3 rgb = t.rgb;
     if (t.a < 0.25) rgb *= 0.45;
+    // The grain of the ground, cell by cell (see the GLSL original).
+    {
+        vec2 cell = floor(vXZ / max(1.0, u.uCell));
+        float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+        float h2 = fract(sin(dot(cell + vec2(3.1, 7.7), vec2(39.3468, 11.135))) * 24634.6345);
+        rgb *= 1.0 + (h - 0.5) * 0.14 + (h2 - 0.5) * 0.07;
+    }
     vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;
     float d = max(0.0, vDist - u.uFogRange.x);
     float span = max(1.0, u.uFogRange.y - u.uFogRange.x);
     float fogNorm = clamp(d / span, 0.0, 1.0);
-    float fog = 1.0 - exp(-fogNorm * fogNorm * 3.5);
+    float farOnly = clamp((fogNorm - 0.58) / 0.42, 0.0, 1.0);
+    float fog = farOnly * farOnly;
     float env = clamp((vDist - u.uEnvFog.x) / max(1.0, u.uEnvFog.y - u.uEnvFog.x), 0.0, 1.0);
     fog = max(fog, env);
     vec3 col = rgb * vColor;

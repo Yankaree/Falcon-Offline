@@ -1,8 +1,11 @@
 #include "falcon/render/lod_renderer.hpp"
 
+#include "falcon/util/log.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <thread>
 #include <unordered_set>
@@ -71,6 +74,7 @@ uniform sampler2D uLightmap;           // the world's light map: sky light acros
 uniform vec3 uFogColor;
 uniform vec2 uFogRange;                // the world's fog: start, end (distance from the camera)
 uniform vec2 uEnvFog;                  // the fog of the medium the eyes are in (water); far away when there is none
+uniform float uCell;                   // the width of a cell in blocks (the same value the vertex shader has): the grain below is one cell at a time
 out vec4 frag;
 void main() {
     // The chunks are drawn where the LODs are not (see LodRenderer::render): a cell inside the circle of chunks is not drawn, except the sea, which stays there as dark as the sea floor under
@@ -97,12 +101,22 @@ void main() {
     vec3 rgb = t.rgb;
     // Foliage cutouts: darken only actual leaf holes (alpha near 0), not translucent water:
     if (t.a < 0.25) rgb *= 0.45;
+    // The grain of the ground, once a cell is wider than a picture: a few per cent of light either way, cell by cell, from the place's own seed. The mip maps of a far
+    // picture have averaged it away, and without this a field of 16-block cells is one flat sheet of one colour (Distant Horizons keeps the same grain with its noise pass).
+    {
+        vec2 cell = floor(vXZ / max(1.0, uCell));
+        float h = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
+        float h2 = fract(sin(dot(cell + vec2(3.1, 7.7), vec2(39.3468, 11.135))) * 24634.6345);
+        rgb *= 1.0 + (h - 0.5) * 0.14 + (h2 - 0.5) * 0.07;
+    }
     vec3 light = texture(uLightmap, vec2(1.0, 0.0) * (15.0 / 16.0) + vec2(0.5 / 16.0)).rgb;  // sky light 15, block light 0
-    // Distant Horizons style exponential-squared atmospheric fog:
+    // Distant Horizons style haze: none at all through the near and the middle distance, where the cells are still sharp enough to be looked at, and then a smooth
+    // fade over the last part of the range into the sky's own colour, so the horizon dissolves instead of the whole field wearing a milky veil.
     float d = max(0.0, vDist - uFogRange.x);
     float span = max(1.0, uFogRange.y - uFogRange.x);
     float fogNorm = clamp(d / span, 0.0, 1.0);
-    float fog = 1.0 - exp(-fogNorm * fogNorm * 3.5);
+    float farOnly = clamp((fogNorm - 0.58) / 0.42, 0.0, 1.0);
+    float fog = farOnly * farOnly;
     float env = clamp((vDist - uEnvFog.x) / max(1.0, uEnvFog.y - uEnvFog.x), 0.0, 1.0);
     fog = max(fog, env);
     // Subtle horizon fresnel highlight on water surfaces:
@@ -133,6 +147,14 @@ struct TileBuild {
     float priority = 0.0f;
     worldgen::LodGrid grid;
     std::atomic<int> bandsLeft{0};
+    // The hybrid real data: the chunk summaries the tile can touch (its own chunk span plus a one-cell ring) and the
+    // versions they were when it was asked for.
+    bool hybrid = false;
+    bool fullReal = false;  // every chunk the tile can touch has a summary: the predicted sample is not needed at all
+    int baseChunkX = 0, baseChunkZ = 0, realSide = 0;
+    std::uint64_t realStamp = 0;
+    int realColumns = 0, totalColumns = 0;  // diagnostics: how much of the finished grid came from real summaries
+    std::vector<worldgen::LodSummaryPtr> real;
 };
 // The most quads a tile can hold: a top for every cell and, on each of its four sides, a wall of as many bands as the ground has layers (see wallBands).
 constexpr std::uint32_t kMaxQuads = kCells * kCells * LodRenderer::kMaxQuadsPerCell;
@@ -157,9 +179,12 @@ struct Band {
     Colour tint;
 };
 
-// The picture of the top of a column: the leaves of its trees, the sea, or what the ground is made of.
+// The picture of the top of a column: the leaves of its trees, the sea, or what the ground is made of. A real column
+// carries the layer of the block that is really there (set by WorldRenderer from BlockModels), which wins.
 std::uint16_t topLayer(const worldgen::LodColumn& c, const LodTextures& t) {
     using worldgen::LodGround;
+    if (c.topLayer != 0) return c.topLayer;
+    if (c.lava) return t.lava;
     if (c.water) return c.ice ? t.ice : t.water;
     if (c.tree > 0) return t.leaves[std::min<std::size_t>(c.tree, t.leaves.size() - 1)];
     switch (c.ground) {
@@ -179,7 +204,7 @@ std::uint16_t topLayer(const worldgen::LodColumn& c, const LodTextures& t) {
 // picture of the block it is: the leaves of a tree on top (they stand over the ground), the topmost block of the ground, the earth under it, then stone, and deepslate under y 4
 // (the game mixes the two between y 8 and 0). At most kMaxBands.
 constexpr int kMaxBands = LodRenderer::kMaxBands;
-int wallBands(const worldgen::LodColumn& c, int low, int high, const LodTextures& t, std::array<Band, kMaxBands>& out) {
+int wallBands(const worldgen::LodColumn& c, int low, int high, const LodTextures& t, std::array<Band, kMaxBands>& out, bool useBands) {
     using worldgen::LodGround;
     int n = 0;
     const auto add = [&](int from, int to, std::uint16_t layer, const Colour& tint) {  // the part of [to, from] inside the wall
@@ -194,13 +219,36 @@ int wallBands(const worldgen::LodColumn& c, int low, int high, const LodTextures
         }
         out[static_cast<std::size_t>(n++)] = {lo, hi, layer, tint};
     };
+    // A real column carries its own material profile (worldgen/lod_real.hpp): the runs the chunk really has are the
+    // wall the chunk would show, holes and all (a run with no picture is a gap of air, and no quad is made across it),
+    // and only what lies below the sample falls back to stone and deepslate. A predicted column has no blocks to show
+    // and keeps the family layering below.
+    if (useBands && c.bandCount > 0) {
+        int y = high;
+        for (int i = 0; i < c.bandCount && y > low && n < kMaxBands; ++i) {
+            const worldgen::LodBand& band = c.bands[static_cast<std::size_t>(i)];
+            if (band.thickness == 0) continue;
+            const int to = band.thickness >= 255 ? low : y - static_cast<int>(band.thickness);
+            if (band.layer != 0) add(y, to, band.layer, Colour{band.r, band.g, band.b});
+            y = std::max(to, low);
+        }
+        if (y > low) {  // below the sample: stone, and deepslate under y 4 (the game mixes the two between y 8 and 0)
+            if (y > 4) {
+                add(y, 4, t.stone, kWhite);
+                y = 4;
+            }
+            add(y, low, t.deepslate, kWhite);
+        }
+        return n;
+    }
     const Colour top{c.r, c.g, c.b};
     if (c.water) {  // a sea has no layers to show
-        add(high, low, c.ice ? t.ice : t.water, top);
+        add(high, low, c.real && c.sideLayer != 0 ? c.sideLayer : (c.lava ? t.lava : (c.ice ? t.ice : t.water)), top);
         return n;
     }
     const int ground = c.height - c.canopy;
-    if (c.canopy > 0) add(c.height, ground, t.leaves[std::min<std::size_t>(c.tree, t.leaves.size() - 1)], top);
+    if (c.canopy > 0)
+        add(c.height, ground, c.real && c.sideLayer != 0 ? c.sideLayer : t.leaves[std::min<std::size_t>(c.tree, t.leaves.size() - 1)], top);
     // The topmost block, and the layers under it (thickness in blocks): earth, sand over sandstone, and so on.
     struct Layer {
         int thickness;
@@ -219,6 +267,8 @@ int wallBands(const worldgen::LodColumn& c, int low, int high, const LodTextures
         case LodGround::Stone: strip = t.stone; break;  // bare rock: stone all the way
         case LodGround::Water: strip = t.sand; break;
     }
+    // A real column shows the side picture of the block that is really there (a grass block's side, not its top).
+    if (c.real && c.sideLayer != 0) strip = c.sideLayer;
     int y = ground;
     add(y, y - 1, strip, kWhite);
     y -= 1;
@@ -232,6 +282,58 @@ int wallBands(const worldgen::LodColumn& c, int low, int high, const LodTextures
     }
     add(y, low, t.deepslate, kWhite);
     return n;
+}
+
+const worldgen::LodChunkSummary* snapshotAt(const worldgen::LodSummaryPtr* chunks, int side, int baseChunkX, int baseChunkZ, int chunkX, int chunkZ) {
+    const int dx = chunkX - baseChunkX, dz = chunkZ - baseChunkZ;
+    if (dx < 0 || dx >= side || dz < 0 || dz >= side) return nullptr;
+    return chunks[static_cast<std::size_t>(dx + side * dz)].get();
+}
+
+// The hand-over from real to predicted columns: a column within two cells of the other kind moves its height part of
+// the way to the nearest column of that kind, so the tile's edge is a short ramp instead of a step. Only the height is
+// blended; a material or a colour that changes at the edge changes at a wall, where it is supposed to.
+void blendHybridGrid(worldgen::LodGrid& grid) {
+    constexpr int kBlend = 2;
+    constexpr int kLow = -1, kHigh = kCells + 1;
+    bool anyReal = false;
+    for (const worldgen::LodColumn& c : grid.columns) {
+        if (c.real) {
+            anyReal = true;
+            break;
+        }
+    }
+    if (!anyReal) return;
+    for (int j = kLow; j <= kHigh; ++j) {
+        for (int i = kLow; i <= kHigh; ++i) {
+            worldgen::LodColumn& c = grid.at(i, j);
+            int nearestReal = 1 << 30, nearestPredicted = 1 << 30;
+            int realHeight = 0, predictedHeight = 0;
+            for (int dz = -kBlend; dz <= kBlend; ++dz) {
+                for (int dx = -kBlend; dx <= kBlend; ++dx) {
+                    const int ni = i + dx, nj = j + dz;
+                    if (ni < kLow || ni > kHigh || nj < kLow || nj > kHigh) continue;
+                    const worldgen::LodColumn& n = grid.at(ni, nj);
+                    const int d = dx * dx + dz * dz;
+                    if (n.real) {
+                        if (d < nearestReal) nearestReal = d, realHeight = n.height;
+                    } else if (d < nearestPredicted) {
+                        nearestPredicted = d, predictedHeight = n.height;
+                    }
+                }
+            }
+            const int limit = kBlend * kBlend;
+            if (c.real && nearestPredicted <= limit) {
+                // A real column keeps most of its exact height; it gives only a little at the very edge, so the seam is
+                // soft without the real surface drifting away from what the chunk says.
+                const float w = 0.5f * static_cast<float>(kBlend - static_cast<int>(std::lround(std::sqrt(static_cast<double>(nearestPredicted)))) + 1) / static_cast<float>(kBlend + 1);
+                c.height = static_cast<std::int16_t>(std::lround(c.height * (1.0f - w) + predictedHeight * w));
+            } else if (!c.real && nearestReal <= limit) {
+                const float w = static_cast<float>(kBlend - static_cast<int>(std::lround(std::sqrt(static_cast<double>(nearestReal)))) + 1) / static_cast<float>(kBlend + 1);
+                c.height = static_cast<std::int16_t>(std::lround(c.height * (1.0f - w) + realHeight * w));
+            }
+        }
+    }
 }
 
 LodTextures resolveTextures(const BlockModels& models) {
@@ -252,6 +354,8 @@ LodTextures resolveTextures(const BlockModels& models) {
     t.gravel = layer("gravel");
     t.water = layer("water_still");
     t.ice = layer("ice");
+    t.lava = layer("lava_still");
+    t.log = layer("oak_log");
     t.leaves = {layer("oak_leaves"), layer("oak_leaves"), layer("birch_leaves"), layer("spruce_leaves"), layer("acacia_leaves"), layer("jungle_leaves"), layer("cherry_leaves"), layer("dark_oak_leaves")};
     return t;
 }
@@ -277,8 +381,9 @@ worldgen::LodMode LodRenderer::modeFor(double distance, int level) const {
     // tiles of the first few levels. Further out the cells are several blocks across and the corrected
     // surface is the same picture for a quarter of the cost.
     if (distance <= hotBlocks_ && cellOf(level) <= 2) return worldgen::LodMode::Direct;
-    if (distance <= mediumBlocks_) return worldgen::LodMode::Residual;
-    return worldgen::LodMode::Approximate;
+    // The middle and the far end both read the real height on a sparse grid and spread the difference: the preliminary surface alone (no correction) smooths a mountain
+    // into a ridge of mush, which is what "the far terrain looks wrong" was. (The far end reads a node every sixteenth cell, so it stays cheap.)
+    return worldgen::LodMode::Residual;
 }
 
 std::pair<float, float> LodRenderer::fogRange(int radiusChunks, int nearChunks) {
@@ -287,15 +392,19 @@ std::pair<float, float> LodRenderer::fogRange(int radiusChunks, int nearChunks) 
     return {start, end};
 }
 
-LodRenderer::LodRenderer(std::shared_ptr<const worldgen::OverworldGenerator> generator, std::vector<worldgen::LodTrees> trees, PriorityPool& pool, BlockModels& models)
+LodRenderer::LodRenderer(std::shared_ptr<const worldgen::OverworldGenerator> generator, std::vector<worldgen::LodTrees> trees, std::int64_t seed, PriorityPool& pool, BlockModels& models)
     : surface_(std::make_shared<const worldgen::LodSurface>(
           std::move(generator), std::move(trees),
-          worldgen::LodColourMaps{[&models](float t, float d) { return models.grassColor(t, d); }, [&models](float t, float d) { return models.foliageColor(t, d); }})),
+          worldgen::LodColourMaps{[&models](float t, float d) { return models.grassColor(t, d); }, [&models](float t, float d) { return models.foliageColor(t, d); }}, seed)),
       pool_(pool),
       shared_(std::make_shared<Shared>()),
       models_(models),
       textures_(resolveTextures(models)),
       program_("lod", kVertexShader, kFragmentShader) {
+    // The default settings (Medium) must set the finest cell here too: setSettings() only replaces detail_ when the
+    // requested detail *changes*, and its default is already Medium, so without this detail_ stayed at its {2, ...}
+    // member initializer and every "finest" cell was 2 blocks (snapshotReal needs 1, so the real-data path was dead).
+    detail_ = detailOf(settings_.detail);
     uViewProj_ = program_.uniform("uViewProj");
     uOffset_ = program_.uniform("uOffset");
     uCell_ = program_.uniform("uCell");
@@ -399,21 +508,39 @@ void LodRenderer::select(double camX, double camZ, double nearBlocks, double max
 std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGrid& grid, int cell, const LodTextures& textures, float& minY, float& maxY) {
     std::vector<Vertex> out;
     out.reserve(2048);
+    // Diagnostic: paint what each column was made from (real red, predicted blue) instead of its texture/tint, so a
+    // single capture shows whether the hybrid path is active. Off unless FALCON_LOD_DEBUG_SOURCE is set.
+    const bool debugSource = std::getenv("FALCON_LOD_DEBUG_SOURCE") != nullptr;
+    // A/B switch: FALCON_LOD_NO_BANDS=1 draws every wall from the biome family's layering, as before the columns
+    // carried their own runs, so one build can be compared with the other without changing the world.
+    const bool useBands = std::getenv("FALCON_LOD_NO_BANDS") == nullptr;
+    const Colour realColour{255, 32, 32}, predictedColour{32, 96, 255};
     int lowest = 100000, highest = -100000;
     const auto top = [&](int i, int j) {
         const worldgen::LodColumn& c = grid.at(i, j);
-        return static_cast<int>(c.water ? kSea : c.height);
+        // A predicted sea is the flat sea level; a real one is the water surface the chunk actually has.
+        return static_cast<int>(c.water && !c.real ? kSea : c.height);
     };
     const auto colourOf = [&](int i, int j) {
         const worldgen::LodColumn& c = grid.at(i, j);
         return (static_cast<std::uint32_t>(c.r) << 16) | (static_cast<std::uint32_t>(c.g) << 8) | c.b;
     };
-    // Two columns whose walls look the same: the same tint on top, the same kind of ground under it, the same trees, and the ground at the same height.
+    // Two columns whose walls look the same: the same tint on top, the same kind of ground under it, the same trees, the
+    // ground at the same height, and (a real column) the same runs of material down it.
+    const auto sameBands = [&](const worldgen::LodColumn& a, const worldgen::LodColumn& b) {
+        if (a.bandCount != b.bandCount) return false;
+        for (int k = 0; k < a.bandCount; ++k) {
+            const worldgen::LodBand& x = a.bands[static_cast<std::size_t>(k)];
+            const worldgen::LodBand& y = b.bands[static_cast<std::size_t>(k)];
+            if (x.layer != y.layer || x.thickness != y.thickness || x.r != y.r || x.g != y.g || x.b != y.b) return false;
+        }
+        return true;
+    };
     const auto sameStyle = [&](int i, int j, int ni, int nj) {
         const worldgen::LodColumn& a = grid.at(i, j);
         const worldgen::LodColumn& b = grid.at(ni, nj);
         return colourOf(i, j) == colourOf(ni, nj) && a.ground == b.ground && a.bareSnow == b.bareSnow && a.water == b.water && a.ice == b.ice && a.tree == b.tree &&
-               a.height - a.canopy == b.height - b.canopy;
+               a.real == b.real && a.topLayer == b.topLayer && a.sideLayer == b.sideLayer && a.height - a.canopy == b.height - b.canopy && sameBands(a, b);
     };
     const int skirt = std::min(2 * cell + 4, 320);
     // The shade of each way a face looks, as the game gives its blocks: up 1, north and south 0.8, east and west 0.6.
@@ -421,38 +548,36 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
         const auto channel = [&](std::uint8_t c) { return static_cast<std::uint8_t>(std::min(255.0f, std::floor(static_cast<float>(c) * shade + 0.5f))); };
         return Colour{channel(rgb[0]), channel(rgb[1]), channel(rgb[2])};
     };
-    const auto cornerShade = [&](int x, int z, int h, bool isWater) -> float {
-        if (isWater) return 1.0f;
-
-        const int h00 = top(x - 1, z - 1);
-        const int h10 = top(x, z - 1);
-        const int h01 = top(x - 1, z);
-        const int h11 = top(x, z);
-
-        // 1. Ambient Occlusion: occluded by higher neighboring columns
-        int occluded = 0;
-        if (h00 > h) ++occluded;
-        if (h10 > h) ++occluded;
-        if (h01 > h) ++occluded;
-        if (h11 > h) ++occluded;
-        const float ao = 1.0f - 0.12f * static_cast<float>(occluded);
-
-        // 2. Directional Slope Lighting (Hillshading)
-        const float cellF = static_cast<float>(std::max(1, cell));
-        const float dhdx = static_cast<float>((h10 + h11) - (h00 + h01)) / (2.0f * cellF);
-        const float dhdz = static_cast<float>((h01 + h11) - (h00 + h10)) / (2.0f * cellF);
-
-        const float len = std::sqrt(dhdx * dhdx + 1.0f + dhdz * dhdz);
-        const float nx = -dhdx / len;
-        const float ny = 1.0f / len;
-        const float nz = -dhdz / len;
-
-        // Light direction: slightly from South-East (standard sun angle)
-        // Scaled so flat horizontal (ny=1, nx=0, nz=0) is exactly 1.0f
-        float slopeLight = 1.0f + (0.35f * nx - 0.40f * nz) * 0.45f - (1.0f - ny) * 0.25f;
-        slopeLight = std::clamp(slopeLight, 0.65f, 1.25f);
-
-        return std::clamp(ao * slopeLight, 0.4f, 1.25f);
+    // A real column's own light (0..255): the wall is dimmed by the sky/block light the chunk's light engine gives it.
+    const auto lit = [](const Colour& rgb, std::uint8_t light) {
+        const auto channel = [&](std::uint8_t c) { return static_cast<std::uint8_t>((static_cast<unsigned>(c) * light + 127u) / 255u); };
+        return Colour{channel(rgb[0]), channel(rgb[1]), channel(rgb[2])};
+    };
+    // The shade of the ground of a cell: the game's own lookup (up 1, north and south 0.8, east and west 0.6) and nothing else. A slope's light is the slope's own colours
+    // (the grass of a hill that turns away is darker ground): a light from a fixed sun neither follows the sky's time nor the brightness option, and it painted the fine cells
+    // near the chunks (which the real chunks show plainly) with dark speckles.
+    // (The tops keep the colour the biome gives them, whichever way the ground leans. What a slope looks like is in the ground's own colours.)
+    // The light of a predicted cell, from the ground round it (LodSurface::shadeOf's steps: a cell a neighbour rises
+    // above is in the shade, the more neighbours the darker; a cell on top of them is open to the sky). A real column
+    // carries the chunk's own sky/block light and uses that instead. This is the relief the predicted surface has: the
+    // tops of a pit, the foot of a wall and the floor of a valley are darker than the ridge above them, for nothing but
+    // the heights that are already in the grid.
+    const auto lightOf = [&](int i, int j) -> std::uint8_t {
+        const worldgen::LodColumn& c = grid.at(i, j);
+        const int here = top(i, j);
+        int higher = 0;
+        higher += top(i, j - 1) > here ? 1 : 0;  // north
+        higher += top(i, j + 1) > here ? 1 : 0;  // south
+        higher += top(i - 1, j) > here ? 1 : 0;  // west
+        higher += top(i + 1, j) > here ? 1 : 0;  // east
+        const int relief = 255 - higher * 22;
+        if (!c.real) return static_cast<std::uint8_t>(relief);
+        // A real column has the chunk's own light **and** that relief. The light alone is not enough: it is sampled in the
+        // air one block above the top, which on open ground is sky light 15 for every column, so a real forest or a real
+        // hillside came out as one flat bright sheet — flatter than the predicted field beside it, which at least has the
+        // relief. The two multiply, so a spot the chunk really has in the shade stays shaded and a cell beside a higher
+        // wall is darker still.
+        return static_cast<std::uint8_t>((static_cast<unsigned>(c.shade) * static_cast<unsigned>(relief) + 127u) / 255u);
     };
     const auto corner = [&](int x, int y, int z, std::uint16_t layer, const Colour& c, std::uint8_t face) {
         // (A quad is always four corners in a row: the vertex shader grows each quad by its corner, see kVertexShader.)
@@ -469,18 +594,17 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
             const int h = top(i, j);
             const std::uint32_t colour = colourOf(i, j);
             const std::uint16_t layer = topLayer(grid.at(i, j), textures);
+            // The chunks' smooth lighting: a cell the ground round it rises above is in the shade, a cell on top of its neighbours is open to the sky (lightOf above).
+            const std::uint8_t lightByte = lightOf(i, j);
             int e = i + 1;
-            while (e < kCells && top(e, j) == h && colourOf(e, j) == colour && topLayer(grid.at(e, j), textures) == layer) ++e;
-            const bool isWater = grid.at(i, j).water;
+            while (e < kCells && top(e, j) == h && colourOf(e, j) == colour && topLayer(grid.at(e, j), textures) == layer && lightOf(e, j) == lightByte) ++e;
             const Colour baseColour{grid.at(i, j).r, grid.at(i, j).g, grid.at(i, j).b};
-            const auto c0 = shaded(baseColour, cornerShade(i, j, h, isWater));
-            const auto c1 = shaded(baseColour, cornerShade(i, j + 1, h, isWater));
-            const auto c2 = shaded(baseColour, cornerShade(e, j + 1, h, isWater));
-            const auto c3 = shaded(baseColour, cornerShade(e, j, h, isWater));
-            corner(i, h, j, layer, c0, kFaceTop);
-            corner(i, h, j + 1, layer, c1, kFaceTop);
-            corner(e, h, j + 1, layer, c2, kFaceTop);
-            corner(e, h, j, layer, c3, kFaceTop);
+            const auto c = shaded(baseColour, static_cast<float>(lightByte) / 255.0f);
+            const Colour paint = debugSource ? (grid.at(i, j).real ? realColour : predictedColour) : c;
+            corner(i, h, j, layer, paint, kFaceTop);
+            corner(i, h, j + 1, layer, paint, kFaceTop);
+            corner(e, h, j + 1, layer, paint, kFaceTop);
+            corner(e, h, j, layer, paint, kFaceTop);
             i = e;
         }
     }
@@ -519,10 +643,38 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
                     ++e;
                 }
                 std::array<Band, kMaxBands> bands;
-                const int bandCount = wallBands(grid.at(i, j), w.low, w.high, textures, bands);
+                const int bandCount = wallBands(grid.at(i, j), w.low, w.high, textures, bands, useBands);
                 for (int k = 0; k < bandCount; ++k) {
-                    const Band& band = bands[static_cast<std::size_t>(k)];
-                    const auto c = shaded(band.tint, shade);
+                    Band band = bands[static_cast<std::size_t>(k)];
+                    const worldgen::LodColumn& column = grid.at(i, j);
+                    const std::uint16_t leafLayer = column.real && column.sideLayer != 0 ? column.sideLayer
+                                                                                          : textures.leaves[static_cast<std::size_t>(column.tree & 7)];
+                    if (!column.real && column.canopy > 0 && !column.water && band.layer == leafLayer) {
+                        // The leaves of a tree stand on its trunk: the lower part of the crown's side is the trunk's own picture, so that the trees of a forest's edge
+                        // read as crowns over trunks instead of leafy pillars down to the ground.
+                        const int trunkTop = column.height - column.canopy + std::max(1, column.canopy / 3);
+                        if (band.low < trunkTop) {
+                            const Band trunk{band.low, std::min(band.high, trunkTop), textures.log, kWhite};
+                            const auto tc = debugSource ? (column.real ? realColour : predictedColour)
+                                                        : (column.real ? lit(shaded(trunk.tint, shade), column.shade) : shaded(trunk.tint, shade));
+                            if (alongZ) {
+                                const int x = facing == 0 ? line : line + 1;
+                                corner(x, trunk.low, t, trunk.layer, tc, face);
+                                corner(x, trunk.high, t, trunk.layer, tc, face);
+                                corner(x, trunk.high, e, trunk.layer, tc, face);
+                                corner(x, trunk.low, e, trunk.layer, tc, face);
+                            } else {
+                                const int z = facing == 2 ? line : line + 1;
+                                corner(t, trunk.low, z, trunk.layer, tc, face);
+                                corner(t, trunk.high, z, trunk.layer, tc, face);
+                                corner(e, trunk.high, z, trunk.layer, tc, face);
+                                corner(e, trunk.low, z, trunk.layer, tc, face);
+                            }
+                            band.low = trunk.high;
+                        }
+                    }
+                    const auto c = debugSource ? (column.real ? realColour : predictedColour)
+                                               : (column.real ? lit(shaded(band.tint, shade), column.shade) : shaded(band.tint, shade));
                     if (alongZ) {
                         const int x = facing == 0 ? line : line + 1;
                         corner(x, band.low, t, band.layer, c, face);
@@ -546,11 +698,23 @@ std::vector<LodRenderer::Vertex> LodRenderer::buildColumns(const worldgen::LodGr
     return out;
 }
 
-void LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode mode) {
-    if (tiles_.count(key) != 0) return;
-    Tile tile;
-    tile.lastUsed = frame_;
-    tiles_.emplace(key, tile);
+void LodRenderer::blendHybrid(worldgen::LodGrid& grid) { blendHybridGrid(grid); }
+
+void LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode mode, bool replace) {
+    const auto found = tiles_.find(key);
+    if (found != tiles_.end()) {
+        Tile& existing = found->second;
+        existing.lastUsed = frame_;
+        // A newer copy is on its way (or this is not a rebuild): leave it alone. A rebuild keeps the old vertices
+        // drawn until the new ones arrive, so a real/predicted change does not open a hole in the terrain.
+        if (!replace || existing.building) return;
+        existing.building = true;
+    } else {
+        Tile tile;
+        tile.lastUsed = frame_;
+        tile.building = true;
+        tiles_.emplace(key, tile);
+    }
     shared_->building.fetch_add(1);
     const int cell = cellOf(key.level);
     const double size = tileSize(key.level);
@@ -572,6 +736,10 @@ void LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode
     const int side = kCells + 3;
     build->grid.side = side;
     build->grid.columns.resize(static_cast<std::size_t>(side) * static_cast<std::size_t>(side));
+    // The real chunks under this tile (none for anything but the finest cells: a coarse cell spans many chunks, and the
+    // predicted surface is what it is for).
+    build->hybrid = snapshotReal(key, build->real, build->baseChunkX, build->baseChunkZ, build->realSide, build->fullReal);
+    build->realStamp = build->hybrid ? realStampFor(key) : 0;
     // How many jobs share the tile: one for every thread the pool is running, up to eight. A tile of the finest cells reads whole chunks, and two bands would read the
     // same ones again, so those are made by one job (they are also the cheap ones: about 16 microseconds a column against a hundred for a probed one).
     const int bands = mode == worldgen::LodMode::Chunk ? 1 : std::clamp(static_cast<int>(pool_.activeCount()), 1, 8);
@@ -582,26 +750,180 @@ void LodRenderer::request(const TileKey& key, double priority, worldgen::LodMode
             const bool live = shared->epoch.load() == build->epoch;
             if (live) {
                 const auto started = std::chrono::steady_clock::now();
-                surface->gridRows(build->originX, build->originZ, build->cell, kCells, mode, build->grid, first, last - first);
+                // A tile wholly covered by real chunks needs no predicted columns at all: the real surface fills every
+                // column (and that skips the Direct/Residual probe work, which is the expensive part of a near tile).
+                if (!build->fullReal) surface->gridRows(build->originX, build->originZ, build->cell, kCells, mode, build->grid, first, last - first);
+                // A column whose chunk really exists is replaced by its real surface (height, block, water, tree,
+                // light). A missing summary leaves the predicted column in place, so nothing is ever a hole.
+                if (build->hybrid) {
+                    const int gridSide = kCells + 3;
+                    for (int gj = first; gj < last; ++gj) {
+                        for (int gi = 0; gi < gridSide; ++gi) {
+                            const int wx = build->originX + (gi - 1) * build->cell + build->cell / 2;
+                            const int wz = build->originZ + (gj - 1) * build->cell + build->cell / 2;
+                            const worldgen::LodChunkSummary* summary = snapshotAt(build->real.data(), build->realSide, build->baseChunkX, build->baseChunkZ, wx >> 4, wz >> 4);
+                            if (summary == nullptr) continue;
+                            worldgen::LodColumn real;
+                            if (surface->realColumn(*summary, wx, wz, real))
+                                build->grid.columns[static_cast<std::size_t>(gj) * static_cast<std::size_t>(gridSide) + static_cast<std::size_t>(gi)] = real;
+                        }
+                    }
+                }
                 shared->jobMs.fetch_add(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
                 shared->jobCount.fetch_add(1);
             }
             if (build->bandsLeft.fetch_sub(1) != 1) return;  // (not the last band: the tile is meshed when they all are)
+            if (build->hybrid && !build->fullReal) blendHybridGrid(build->grid);  // the last band has the whole grid; smooth the real/predicted edge
             Result r;
             r.key = TileKey{build->level, build->tx, build->tz};
             r.epoch = build->epoch;
             r.priority = build->priority;
+            r.realStamp = build->realStamp;
             // The queue holds tiles that were wanted when the player was somewhere else (flying fast, or turning): one that is now a good way further off than it was is left out, so the tiles
             // that are wanted now do not wait behind it. It is asked for again if the player comes back.
             if (live && std::hypot(build->centreX - shared->camX.load(), build->centreZ - shared->camZ.load()) > build->askedFrom + 160.0 + build->size) {
                 r.dropped = true;
             } else if (live) {
+                // What the finished tile is made of, for the diagnostics (F3/--bench, FALCON_LOD_DEBUG_TILES).
+                int realColumns = 0;
+                for (const worldgen::LodColumn& column : build->grid.columns) {
+                    if (column.real) ++realColumns;
+                }
+                build->realColumns = realColumns;
+                build->totalColumns = static_cast<int>(build->grid.columns.size());
+                r.hybrid = build->hybrid;
+                r.fullReal = build->fullReal && realColumns == build->totalColumns;
+                r.realColumns = build->realColumns;
+                r.totalColumns = build->totalColumns;
                 r.vertices = buildColumns(build->grid, build->cell, textures, r.minY, r.maxY);
             }
             std::lock_guard<std::mutex> lock(shared->mutex);
             shared->done.push_back(std::move(r));
             shared->building.fetch_sub(1);
         });
+    }
+}
+
+// ---- real chunk summaries -----------------------------------------------------------------------------------------------------------------------------------------
+
+bool LodRenderer::snapshotReal(const TileKey& key, std::vector<worldgen::LodSummaryPtr>& out, int& baseChunkX, int& baseChunkZ, int& side, bool& full) const {
+    full = false;
+    // Real columns are read by every tile whose cells are not wider than a chunk (a cell is sampled in its middle, so
+    // one column of one chunk stands for it, exactly as the predicted path samples the same column): Medium and Full
+    // detail, levels whose cell is at most kMaxRealCell blocks. The list of summaries the tile can touch is its own
+    // chunk span plus a one-cell ring, so it is gathered here rather than kept at a fixed size.
+    if (cellOf(0) != 1 || cellOf(key.level) > kMaxRealCell) return false;
+    const int cell = cellOf(key.level);
+    const int originX = key.tx * kCells * cell, originZ = key.tz * kCells * cell;
+    baseChunkX = (originX >> 4) - 1;
+    baseChunkZ = (originZ >> 4) - 1;
+    side = kCells * cell / 16 + 2;  // the chunks the cells are in, plus the ring
+    if (side > kMaxRealSnapshotSide) return false;
+    out.assign(static_cast<std::size_t>(side) * static_cast<std::size_t>(side), nullptr);
+    std::lock_guard<std::mutex> lock(realMutex_);
+    bool any = false;
+    bool all = true;
+    for (int dz = 0; dz < side; ++dz) {
+        for (int dx = 0; dx < side; ++dx) {
+            const auto it = realChunks_.find(ChunkPos{baseChunkX + dx, baseChunkZ + dz});
+            if (it == realChunks_.end()) {
+                all = false;
+                continue;
+            }
+            out[static_cast<std::size_t>(dx + side * dz)] = it->second;
+            any = true;
+        }
+    }
+    full = any && all;
+    return any;
+}
+
+std::uint64_t LodRenderer::realStampFor(const TileKey& key) const {
+    // Only the tiles whose summary list is small are stamped every frame (the check in update()); a tile with a wider
+    // span is made again from LodRenderer::markTilesForChunk's hint instead, which costs nothing per frame.
+    if (cellOf(0) != 1 || cellOf(key.level) > 2) return 0;
+    const int cell = cellOf(key.level);
+    const int originX = key.tx * kCells * cell, originZ = key.tz * kCells * cell;
+    const int baseChunkX = (originX >> 4) - 1, baseChunkZ = (originZ >> 4) - 1;
+    const int side = kCells * cell / 16 + 2;
+    std::lock_guard<std::mutex> lock(realMutex_);
+    std::uint64_t hash = 0xcbf29ce484222325ull;
+    bool any = false;
+    for (int dz = 0; dz < side; ++dz) {
+        for (int dx = 0; dx < side; ++dx) {
+            const auto it = realChunks_.find(ChunkPos{baseChunkX + dx, baseChunkZ + dz});
+            any = any || it != realChunks_.end();
+            const std::uint64_t version = it == realChunks_.end() ? 0 : it->second->version;
+            hash = (hash ^ version) * 0x100000001b3ull;
+        }
+    }
+    return any ? hash : 0;
+}
+
+void LodRenderer::markTilesForChunk(ChunkPos pos) {
+    const int cx0 = pos.x * 16, cz0 = pos.z * 16;
+    for (auto& [key, tile] : tiles_) {
+        if (cellOf(key.level) > kMaxRealCell) continue;
+        const int cell = cellOf(key.level);
+        const int tileBlocks = kCells * cell;
+        const int ox = key.tx * tileBlocks, oz = key.tz * tileBlocks;
+        // The tile's columns and its one-cell ring can reach a chunk one chunk before and after its corner.
+        if (cx0 + 16 <= ox - 16 || cx0 >= ox + tileBlocks + 16) continue;
+        if (cz0 + 16 <= oz - 16 || cz0 >= oz + tileBlocks + 16) continue;
+        tile.staleReal = true;
+    }
+}
+
+void LodRenderer::trimRealChunks(double camX, double camZ) {
+    std::lock_guard<std::mutex> lock(realMutex_);
+    if (realChunks_.size() <= kKeepRealSummaries) return;
+    std::vector<std::pair<double, ChunkPos>> byDistance;
+    byDistance.reserve(realChunks_.size());
+    for (const auto& [pos, summary] : realChunks_) {
+        const double dx = static_cast<double>(pos.x) * 16.0 + 8.0 - camX;
+        const double dz = static_cast<double>(pos.z) * 16.0 + 8.0 - camZ;
+        byDistance.emplace_back(dx * dx + dz * dz, pos);
+    }
+    // The furthest first; the tiles being made hold their own copies of the summaries they gathered, so one let go here
+    // only means the tile made next at that place falls back to the predicted surface.
+    std::sort(byDistance.begin(), byDistance.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& [distance, pos] : byDistance) {
+        if (realChunks_.size() <= kKeepRealSummaries) break;
+        realChunks_.erase(pos);
+    }
+}
+
+void LodRenderer::submitRealChunk(ChunkPos pos, worldgen::LodSummaryPtr summary) {
+    if (!summary) return;
+    {
+        std::lock_guard<std::mutex> lock(realMutex_);
+        const auto it = realChunks_.find(pos);
+        if (it != realChunks_.end() && it->second->version >= summary->version) return;  // an older job came back late
+        realChunks_[pos] = std::move(summary);
+    }
+    markTilesForChunk(pos);
+}
+
+bool LodRenderer::hasRealChunk(ChunkPos pos) const {
+    std::lock_guard<std::mutex> lock(realMutex_);
+    return realChunks_.find(pos) != realChunks_.end();
+}
+
+void LodRenderer::removeRealChunk(ChunkPos pos) {
+    {
+        std::lock_guard<std::mutex> lock(realMutex_);
+        if (realChunks_.erase(pos) == 0) return;
+    }
+    markTilesForChunk(pos);
+}
+
+void LodRenderer::clearRealChunks() {
+    {
+        std::lock_guard<std::mutex> lock(realMutex_);
+        realChunks_.clear();
+    }
+    for (auto& [key, tile] : tiles_) {
+        if (cellOf(key.level) <= kMaxRealCell) tile.staleReal = true;
     }
 }
 
@@ -748,26 +1070,56 @@ void LodRenderer::release(int buffer, std::uint32_t first, std::uint32_t count) 
 
 void LodRenderer::upload(Result&& result) {
     const auto it = tiles_.find(result.key);
-    if (it == tiles_.end() || it->second.state != State::Requested) return;  // let go of while it was being made
-    if (result.dropped) {
-        tiles_.erase(it);
-        return;
-    }
+    if (it == tiles_.end()) return;  // let go of while it was being made
     Tile& tile = it->second;
-    const auto count = static_cast<std::uint32_t>(result.vertices.size());
-    if (!allocate(count, tile.buffer, tile.first)) {
-        tiles_.erase(it);  // nothing to draw (or too big for a buffer, which a tile cannot be)
+    // A real summary under this tile changed while it was made (or a first one arrived): this surface is older than
+    // the data now on record, so drop it. The tile keeps its old vertices (if it had any) and is asked for again.
+    if (result.realStamp != realStampFor(result.key)) {
+        tile.building = false;
+        if (tile.state != State::Uploaded) tiles_.erase(it);
         return;
     }
-    tile.count = count;
-    gl::BindBuffer(gl::ARRAY_BUFFER, buffers_[static_cast<std::size_t>(tile.buffer)].id);
-    gl::BufferSubData(gl::ARRAY_BUFFER, static_cast<gl::GLintptr>(static_cast<std::size_t>(tile.first) * sizeof(Vertex)), static_cast<gl::GLsizeiptr>(count * sizeof(Vertex)),
+    if (result.dropped) {
+        tile.building = false;
+        if (tile.state != State::Uploaded) tiles_.erase(it);
+        return;
+    }
+    const bool wasUploaded = tile.state == State::Uploaded;
+    const std::uint32_t oldCount = wasUploaded ? tile.count : 0;
+    const auto count = static_cast<std::uint32_t>(result.vertices.size());
+    int buffer = -1;
+    std::uint32_t first = 0;
+    if (!allocate(count, buffer, first)) {
+        tile.building = false;
+        if (!wasUploaded) tiles_.erase(it);  // nothing to draw (or too big for a buffer, which a tile cannot be)
+        return;
+    }
+    gl::BindBuffer(gl::ARRAY_BUFFER, buffers_[static_cast<std::size_t>(buffer)].id);
+    gl::BufferSubData(gl::ARRAY_BUFFER, static_cast<gl::GLintptr>(static_cast<std::size_t>(first) * sizeof(Vertex)), static_cast<gl::GLsizeiptr>(count * sizeof(Vertex)),
                       result.vertices.data());
+    // The new vertices are in the buffer: the old range can go now, and a rebuild replaces the tile in place without
+    // ever leaving a gap in the terrain.
+    if (wasUploaded && oldCount > 0) release(tile.buffer, tile.first, oldCount);
+    tile.buffer = buffer;
+    tile.first = first;
+    tile.count = count;
     tile.minY = result.minY;
     tile.maxY = result.maxY;
     tile.state = State::Uploaded;
+    tile.building = false;
+    tile.realStamp = result.realStamp;
+    tile.hybrid = result.hybrid;
+    tile.fullReal = result.fullReal;
+    tile.realColumns = result.realColumns;
+    tile.totalColumns = result.totalColumns;
+    if (std::getenv("FALCON_LOD_DEBUG_TILES") != nullptr) {
+        falcon::log::line("lod tile level %d (%d,%d): %s, %d/%d real columns, stamp %llu\n", result.key.level, result.key.tx, result.key.tz,
+                          result.hybrid ? (result.fullReal ? "full-real" : "partial") : "predicted", result.realColumns, result.totalColumns,
+                          static_cast<unsigned long long>(result.realStamp));
+    }
     uploadedVertices_ += count;
-    ++uploadedTiles_;
+    if (wasUploaded) uploadedVertices_ -= oldCount;
+    else ++uploadedTiles_;
 }
 
 void LodRenderer::evict() {
@@ -794,6 +1146,11 @@ void LodRenderer::update(double camX, double camZ, int nearChunks, double upload
     const auto updateStarted = std::chrono::steady_clock::now();
     ++frame_;
     stats_.tilesBuilding = shared_->building.load();
+    stats_.detailCellMin = detail_.cellMin;
+    {
+        std::lock_guard<std::mutex> lock(realMutex_);
+        stats_.realSummaries = static_cast<int>(realChunks_.size());
+    }
     if (!settings_.enabled) {
         stats_.updateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - updateStarted).count();
         return;
@@ -818,6 +1175,19 @@ void LodRenderer::update(double camX, double camZ, int nearChunks, double upload
         auto it = tiles_.find(w.key);
         if (it != tiles_.end()) {
             it->second.lastUsed = frame_;
+            // A real chunk under this tile arrived, changed or went: make it again. The old vertices stay drawn until
+            // the new ones are on the GPU (request() with replace), so this is a swap, not a hole.
+            if (!it->second.building && it->second.state == State::Uploaded && cellOf(0) == 1 && cellOf(w.key.level) <= kMaxRealCell) {
+                // `staleReal` is the hint, but compare the versions too: a rebuild that was dropped (the camera moved
+                // on) cleared the hint without changing the vertices, and this tile must still catch up.
+                const bool needed = it->second.staleReal || it->second.realStamp != realStampFor(w.key);
+                if (needed) {
+                    const int zone = zoneOf(w.distance);
+                    const double zoneBase = zone == 0 ? 0.0 : (zone == 1 ? 2.0e7 : 4.0e7);
+                    it->second.staleReal = false;
+                    request(w.key, zoneBase + 2.0e6 + w.distance, modeFor(w.distance, w.key.level), true);
+                }
+            }
             continue;
         }
         if (shared_->building.load() >= kMaxBuilding) break;
@@ -829,8 +1199,8 @@ void LodRenderer::update(double camX, double camZ, int nearChunks, double upload
             const int shift = standInLevel - w.key.level;
             const TileKey standIn{standInLevel, w.key.tx >> shift, w.key.tz >> shift};
             auto s = tiles_.find(standIn);
-            // A coarse stand-in is only there to fill the gap for a moment: the interpolated preliminary
-            // surface is the cheapest thing that looks like the place, and it is ready at once.
+            // A coarse stand-in is only there to fill the gap for a moment: the interpolated preliminary surface is the cheapest thing that looks like the place, and it is
+            // ready at once. (It is only ever drawn when nothing of the leaf itself exists, see render().)
             if (s == tiles_.end()) request(standIn, zoneBase + w.distance * 0.001, worldgen::LodMode::Approximate);
             else s->second.lastUsed = frame_;
         }
@@ -887,7 +1257,10 @@ void LodRenderer::update(double camX, double camZ, int nearChunks, double upload
         if (r.epoch == shared_->epoch.load()) upload(std::move(r));
         if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count() > uploadBudgetMs) break;
     }
-    if ((frame_ & 31) == 0) evict();
+    if ((frame_ & 31) == 0) {
+        evict();
+        trimRealChunks(camX, camZ);
+    }
     stats_.tilesBuilding = shared_->building.load();
     stats_.updateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - updateStarted).count();
     stats_.jobCount = shared_->jobCount.load();
@@ -903,6 +1276,14 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
     stats_.tilesDrawn = 0;
     stats_.trianglesDrawn = 0;
     stats_.levels = 0;
+    stats_.realTilesDrawn = 0;
+    stats_.fullRealTilesDrawn = 0;
+    stats_.partialRealTilesDrawn = 0;
+    stats_.predictedTilesDrawn = 0;
+    stats_.realColumnsDrawn = 0;
+    stats_.totalColumnsDrawn = 0;
+    stats_.realVerticesDrawn = 0;
+    stats_.predictedVerticesDrawn = 0;
     stats_.tilesLoaded = uploadedTiles_;
     stats_.megabytes = static_cast<double>(uploadedVertices_) * sizeof(Vertex) / 1048576.0;
     if (!settings_.enabled || wanted_.empty()) {
@@ -952,6 +1333,10 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
                 tile = &it->second;
                 break;
             }
+            // A stand-in is only drawn once nothing of this leaf is being made: a coarse tile at the same place, five centimetres off, is a coarser picture of the same ground
+            // and the two would change places back and forth while the leaf is built. Until the leaf is there the finer tiles that are stay (addFinerTiles), which is the ground
+            // as it was drawn a moment ago.
+            if (key == w.key && it != tiles_.end()) break;
             if (key.level >= topLevel_) break;
             // A coarser tile stands in, slightly biased to avoid z-fighting while maintaining true world elevation:
             ++key.level;
@@ -1029,6 +1414,17 @@ void LodRenderer::render(const Matrix4f& view, float fovDegrees, float aspect, d
         gl::DrawElementsBaseVertex(gl::TRIANGLES, static_cast<gl::GLsizei>(quads * 6), gl::UNSIGNED_INT, nullptr, static_cast<gl::GLint>(d.tile->first));
         ++stats_.tilesDrawn;
         stats_.trianglesDrawn += static_cast<long>(quads) * 2;
+        if (d.tile->realColumns > 0) {
+            ++stats_.realTilesDrawn;
+            if (d.tile->fullReal) ++stats_.fullRealTilesDrawn;
+            else ++stats_.partialRealTilesDrawn;
+            stats_.realColumnsDrawn += d.tile->realColumns;
+            stats_.totalColumnsDrawn += d.tile->totalColumns;
+            stats_.realVerticesDrawn += d.tile->count;
+        } else {
+            ++stats_.predictedTilesDrawn;
+            stats_.predictedVerticesDrawn += d.tile->count;
+        }
         levelsSeen |= 1 << d.key.level;
     }
     for (int l = 0; l < 31; ++l) stats_.levels += (levelsSeen >> l) & 1;

@@ -1,5 +1,7 @@
 #include "falcon/world/decoration.hpp"
 
+#include "falcon/worldgen/lod_trees.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -106,6 +108,7 @@ worldgen::LodTrees Decorator::treeFacts(worldgen::BiomeId biome) const {
     const Profile& p = profiles_[biome];
     out.kind = static_cast<int>(p.trees[0]);
     if (out.kind == 0) return out;
+    for (int i = 0; i < 3; ++i) out.kinds[i] = static_cast<int>(p.trees[i]);
     out.perChunk = p.treesPerChunk;
     static constexpr int kHeights[8] = {0, 6, 6, 8, 6, 11, 6, 7};  // by kind: the middle of what placeTree makes
     out.height = kHeights[out.kind];
@@ -564,18 +567,11 @@ void Decorator::decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::C
     constexpr double kCandidateCap = 0.09;  // no biome grows more than about 14 trees a chunk, so nothing above this can be a tree
     for (int wz = z0 - 3; wz < z0 + 19; ++wz) {
         for (int wx = x0 - 3; wx < x0 + 19; ++wx) {
-            const double u = unit(columnHash(seed_, wx, wz, 0x33));
-            if (u >= kCandidateCap) continue;
-            bool beaten = false;  // the tree with the smallest number within two blocks stays, so trunks are never crowded
-            for (int dz = -2; dz <= 2 && !beaten; ++dz) {
-                for (int dx = -2; dx <= 2; ++dx) {
-                    if ((dx != 0 || dz != 0) && unit(columnHash(seed_, wx + dx, wz + dz, 0x33)) < u) {
-                        beaten = true;
-                        break;
-                    }
-                }
-            }
-            if (beaten) continue;
+            double u = 0.0;
+            std::uint64_t hh = 0;
+            // The same rule the LODs read (worldgen/lod_trees.hpp): the candidate no tree within two blocks beats grows a tree, in the same place, so a forest drawn far
+            // away is this forest.
+            if (!worldgen::lodTreeCandidate(seed_, wx, wz, u, hh) || u >= kCandidateCap) continue;
             const bool inside = wx >= x0 && wx < x0 + 16 && wz >= z0 && wz < z0 + 16;
             int ground;
             worldgen::BiomeId biomeId;
@@ -595,7 +591,7 @@ void Decorator::decorate(Chunk& chunk, int chunkX, int chunkZ, const worldgen::C
             const double density = profile.treesPerChunk / 256.0 * 1.7;  // (some candidates are beaten by a neighbour)
             if (u >= density || profile.trees[0] == Tree::None) continue;
             const std::uint64_t h = columnHash(seed_, wx, wz, 0x44);
-            const Tree kind = profile.trees[(h >> 40) % 3];
+            const Tree kind = profile.trees[(hh >> 40) % 3];
             if (kind == Tree::None) continue;
             placeTree(edits, kind, chunkX, chunkZ, wx, ground, wz, h);
         }

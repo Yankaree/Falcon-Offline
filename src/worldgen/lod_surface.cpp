@@ -1,8 +1,11 @@
 #include "falcon/worldgen/lod_surface.hpp"
 
+#include "falcon/worldgen/lod_trees.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -21,6 +24,29 @@ Rgb fromHex(std::uint32_t rgb) {
 std::uint8_t byteOf(float v) { return static_cast<std::uint8_t>(std::clamp(v + 0.5f, 0.0f, 255.0f)); }
 
 bool has(std::string_view name, std::string_view part) { return name.find(part) != std::string_view::npos; }
+
+// The kind of ground a real top block is drawn as (the wall bands under it, render/lod_renderer.cpp): the same
+// families the predicted surface uses.
+LodGround groundOf(std::string_view name) {
+    if (has(name, "grass") || has(name, "dirt") || has(name, "podzol") || has(name, "moss") || has(name, "path")) return LodGround::Grass;
+    if (has(name, "sand")) return LodGround::Sand;
+    if (has(name, "terracotta") || has(name, "badlands")) return LodGround::Terracotta;
+    if (has(name, "snow")) return LodGround::Snow;
+    if (has(name, "mycelium")) return LodGround::Mycelium;
+    if (has(name, "gravel")) return LodGround::Gravel;
+    return LodGround::Stone;
+}
+
+// The LodTrees::kind of a leaf block, so its picture and tint follow the tree the chunk really has.
+std::uint8_t leafKind(std::string_view name) {
+    if (has(name, "birch")) return 2;
+    if (has(name, "spruce")) return 3;
+    if (has(name, "acacia")) return 4;
+    if (has(name, "jungle")) return 5;
+    if (has(name, "cherry")) return 6;
+    if (has(name, "dark_oak")) return 7;
+    return 1;  // oak, and any leaf a resource pack adds
+}
 
 // The game's grass colour map is a triangle over temperature and rainfall (rainfall counted only as far as it is warm); these are its three corners.
 Rgb grassOf(float temperature, float downfall) {
@@ -42,7 +68,8 @@ Rgb foliageOf(float temperature, float downfall) {
 
 }  // namespace
 
-LodSurface::LodSurface(std::shared_ptr<const OverworldGenerator> generator, std::vector<LodTrees> trees, LodColourMaps maps) : generator_(std::move(generator)), trees_(std::move(trees)) {
+LodSurface::LodSurface(std::shared_ptr<const OverworldGenerator> generator, std::vector<LodTrees> trees, LodColourMaps maps, std::int64_t seed)
+    : generator_(std::move(generator)), trees_(std::move(trees)), seed_(seed) {
     const BiomeRegistry& registry = generator_->biomes();
     looks_.resize(registry.size());
     for (std::size_t i = 0; i < registry.size(); ++i) {
@@ -89,23 +116,23 @@ LodSurface::LodSurface(std::shared_ptr<const OverworldGenerator> generator, std:
 }
 
 LodColumn LodSurface::column(int x, int z, LodPredictor how) const {
-    return paint(x, z, how == LodPredictor::Density ? generator_->surfaceHeightQuickAt(x, z) : generator_->preliminarySurfaceAt(x, z), false);
+    const auto height = [&](int cx, int cz) {
+        return how == LodPredictor::Density ? generator_->surfaceHeightQuickAt(cx, cz) : generator_->preliminarySurfaceAt(cx, cz);
+    };
+    const int top = height(x, z);
+    LodColumn out = paint(x, z, top, false, 1);
+    out.shade = shadeOf(top, height(x, z - 1), height(x, z + 1), height(x - 1, z), height(x + 1, z));
+    return out;
 }
 
-namespace {
-
-// A cheap hash of a place (the same everywhere, so a tile made twice is the same): what decides whether a column has a tree and how its colour varies.
-std::uint32_t hashPlace(int x, int z) {
-    std::uint32_t h = static_cast<std::uint32_t>(x) * 0x9E3779B1u ^ static_cast<std::uint32_t>(z) * 0x85EBCA6Bu;
-    h ^= h >> 15;
-    h *= 0x2C1B3C6Du;
-    h ^= h >> 12;
-    h *= 0x297A2D39u;
-    h ^= h >> 15;
-    return h;
+std::uint8_t LodSurface::shadeOf(int top, int north, int south, int west, int east) {
+    // The chunks' smooth lighting, from the four corners of the ground: a corner is in the shade when the ground beside it stands higher. Here the four neighbours stand for
+    // the corners, so a cell in a pocket (a pit, the foot of a cliff) is dark and a cell that is the highest of them all is open to the sky. The steps are the game's (each
+    // block of ground beside a face darkens it a fifth, the mesher's own 0.2), the same for every distance, so a valley keeps the shape it has under the player's feet.
+    int shaded = 0;
+    for (const int n : {north, south, west, east}) shaded += n > top ? 1 : 0;
+    return static_cast<std::uint8_t>(255 - shaded * 22);
 }
-
-}  // namespace
 
 BiomeId LodSurface::BiomeCache::at(const OverworldGenerator& generator, int x, int y, int z, int stride) {
     // The key is the coarse place: the game's own biome noise is sampled every four blocks, so four by four columns and four blocks of height share one
@@ -121,7 +148,7 @@ BiomeId LodSurface::BiomeCache::at(const OverworldGenerator& generator, int x, i
     return biome;
 }
 
-LodColumn LodSurface::paint(int x, int z, int floor, bool varied, BiomeCache* biomes, int biomeStride) const {
+LodColumn LodSurface::paint(int x, int z, int floor, bool varied, int cell, BiomeCache* biomes, int biomeStride) const {
     LodColumn out;
     out.floor = static_cast<std::int16_t>(floor);
     out.ground = LodGround::Water;
@@ -158,44 +185,68 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, BiomeCache* bi
         out.ground = Kind::Stone;
     }
     if (varied) {
-        // A forest: trees generate in natural clusters with coherent 5x5 rounded canopies, forming continuous forest
-        // canopies instead of noisy isolated 1x1 pillars.
+        // The trees the decoration would put here, found from the seed and the biome alone (worldgen/lod_trees.hpp, which the chunks' own decoration reads too): the same trunk
+        // at the same column, so the forest far away is the one the player walks into. Every candidate within a crown's reach is tried, and the highest leaves win. The kinds of
+        // the biome come in the order the decoration grows them, so that a tree's kind does not change with the distance it is drawn from.
         const LodTrees trees = look.kind != Kind::Water && biome < trees_.size() ? trees_[biome] : LodTrees{};
         if (trees.kind != 0 && out.height > kSeaLevel && look.kind != Kind::Sand && look.kind != Kind::Stone && look.kind != Kind::Terracotta && out.ground != Kind::Stone) {
-            const int cx = x >= 0 ? x / 4 : (x - 3) / 4;
-            const int cz = z >= 0 ? z / 4 : (z - 3) / 4;
-            const int remX = x - cx * 4;
-            const int remZ = z - cz * 4;
-            const int qx = remX >= 2 ? 1 : -1;
-            const int qz = remZ >= 2 ? 1 : -1;
-            const float prob = std::min(0.92f, trees.perChunk * 16.0f / 256.0f);
-            int bestTall = 0;
-            const int cellDirs[4][2] = {{0, 0}, {qx, 0}, {0, qz}, {qx, qz}};
-            for (const auto& dir : cellDirs) {
-                const int scx = cx + dir[0], scz = cz + dir[1];
-                const std::uint32_t th = hashPlace(scx * 0x45D9F3Bu + 0x12345u, scz * 0x45D9F3Bu + 0x67891u);
-                if (static_cast<float>(th & 0xFFFFu) / 65536.0f < prob) {
-                    const int tx = scx * 4 + static_cast<int>((th >> 16) & 3u);
-                    const int tz = scz * 4 + static_cast<int>((th >> 18) & 3u);
-                    const int dx = x - tx, dz = z - tz;
-                    if (dx * dx + dz * dz <= 5) {
-                        const int tall = std::max(1, trees.height + static_cast<int>((th >> 20) & 1u));
-                        bestTall = std::max(bestTall, tall);
+            const double density = static_cast<double>(trees.perChunk) / 256.0 * 1.7;  // (the same density, and the same rule of beating, as the decoration)
+            const bool fine = cell <= 8;  // (a cell wider than a crown is a share of a forest, not a column of one)
+            int reach = 0;
+            for (std::uint8_t kind : trees.kinds) reach = std::max(reach, kind == 0 ? 0 : lodTreeCrownRadius(kind));
+            int bestTop = -1;
+            std::uint8_t bestKind = trees.kind;
+            for (int tz = z - reach; tz <= z + reach; ++tz) {
+                for (int tx = x - reach; tx <= x + reach; ++tx) {
+                    double u = 0.0;
+                    std::uint64_t h = 0;
+                    if (fine) {
+                        if (!lodTreeCandidate(seed_, tx, tz, u, h) || u >= density) continue;
+                        const std::uint8_t kind = lodTreeKind(h, trees.kinds);
+                        if (kind == kLodTreeNone || std::abs(tx - x) > lodTreeCrownRadius(kind) || std::abs(tz - z) > lodTreeCrownRadius(kind)) continue;
+                        LodCrownColumn crown[64];
+                        const int n = lodTreeCrown(kind, h, crown, 64);
+                        bool holds = false;
+                        for (int c = 0; c < n; ++c) {
+                            if (tx + crown[c].dx == x && tz + crown[c].dz == z) {
+                                holds = true;
+                                break;
+                            }
+                        }
+                        if (!holds) continue;
+                        const int top = floor + lodTreeTop(kind, h);
+                        if (top > bestTop) {
+                            bestTop = top;
+                            bestKind = kind;
+                        }
+                        continue;
+                    }
+                    // A far cell is wider than a crown, and only every eighth of its rows reads a column: the trees of the place come to the share of the ground they cover
+                    // with leaves (a canopy the size of the near cells' crowns). A column that falls in it is leaves, of the kind its hash gives, at a height of the tree's own:
+                    // the forest's edge, its shape and its density stay instead of a thin scatter of single trees.
+                    u = lodTreeChance(seed_, tx, tz, h);
+                    if (u >= static_cast<double>(lodTreeCoverage(trees.perChunk))) continue;
+                    const std::uint8_t kind = lodTreeKind(h, trees.kinds);
+                    const std::uint8_t use = kind == kLodTreeNone ? static_cast<std::uint8_t>(trees.kind) : kind;
+                    const int top = floor + lodTreeTop(use, h);
+                    if (top > bestTop) {
+                        bestTop = top;
+                        bestKind = use;
                     }
                 }
             }
-            if (bestTall > 0) {
+            if (bestTop > 0) {
                 // The leaf texture is multiplied by the foliage tint of the biome (oak, acacia, jungle, dark oak); birch and spruce leaves have a colour of their own, cherry leaves none.
                 r = look.leafR, g = look.leafG, b = look.leafB;
-                switch (trees.kind) {
-                    case 2: r = 0x80, g = 0xA7, b = 0x55; break;
-                    case 3: r = 0x61, g = 0x99, b = 0x61; break;
-                    case 6: r = g = b = 255; break;
+                switch (bestKind) {
+                    case 1: r = 0x80, g = 0xA7, b = 0x55; break;
+                    case 2: r = 0x61, g = 0x99, b = 0x61; break;
+                    case 5: r = g = b = 255; break;
                     default: break;
                 }
-                out.height = static_cast<std::int16_t>(out.height + bestTall);
-                out.canopy = static_cast<std::uint8_t>(std::min(bestTall, 255));
-                out.tree = static_cast<std::uint8_t>(trees.kind);
+                out.height = static_cast<std::int16_t>(bestTop);
+                out.canopy = static_cast<std::uint8_t>(std::min(bestTop - floor, 255));
+                out.tree = bestKind;
             }
         }
     }
@@ -203,6 +254,127 @@ LodColumn LodSurface::paint(int x, int z, int floor, bool varied, BiomeCache* bi
     out.g = g;
     out.b = b;
     return out;
+}
+
+bool LodSurface::realColumn(const LodChunkSummary& summary, int worldX, int worldZ, LodColumn& out) const {
+    const LodRealColumn& c = summary.at(worldX, worldZ);
+    if (c.topBlock == 0) return false;  // all air: the caller keeps the predicted column there
+
+    const BlockRegistry& registry = blockRegistry();
+    const Block topBlock = static_cast<Block>(c.topBlock);
+    const Block groundBlock = static_cast<Block>(c.groundBlock != 0 ? c.groundBlock : c.topBlock);
+    const std::string& name = registry.type(topBlock).name;
+    const std::string& groundName = registry.type(groundBlock).name;
+    const Look& look = looks_[c.biome < looks_.size() ? c.biome : 0];
+    const bool water = (c.flags & static_cast<std::uint8_t>(LodRealFlag::Water)) != 0;
+    const bool ice = (c.flags & static_cast<std::uint8_t>(LodRealFlag::Ice)) != 0;
+    const bool leaves = (c.flags & static_cast<std::uint8_t>(LodRealFlag::Leaves)) != 0;
+    const bool snow = (c.flags & static_cast<std::uint8_t>(LodRealFlag::Snow)) != 0;
+    const bool lava = (c.flags & static_cast<std::uint8_t>(LodRealFlag::Lava)) != 0;
+
+    out = LodColumn{};
+    out.real = true;
+    out.topBlock = c.topBlock;
+    out.topLayer = c.topLayer;
+    out.sideLayer = c.sideLayer;
+    out.height = c.topY;
+    out.floor = c.groundY;
+    out.canopy = c.canopy;
+
+    if (water) {
+        out.water = true;
+        out.ice = ice;
+        out.lava = lava;
+        out.ground = LodGround::Water;
+        out.height = c.topY;  // (the real water surface, not the flat sea level)
+        if (lava) {
+            out.r = 255, out.g = 150, out.b = 50;
+        } else if (ice) {
+            out.r = out.g = out.b = 255;
+        } else {
+            // The depth gradient the predicted sea has, against the same sea in the chunks (a quarter too bright opaque).
+            const float deep = 0.78f * (1.0f - 0.15f * std::clamp(static_cast<float>(kSeaLevel - c.topY) / 32.0f, 0.0f, 1.0f));
+            out.r = byteOf(look.waterR * deep);
+            out.g = byteOf(look.waterG * deep);
+            out.b = byteOf(look.waterB * deep);
+        }
+    } else if (leaves) {
+        out.ground = groundOf(groundName);
+        out.tree = leafKind(name);
+        out.r = look.leafR, out.g = look.leafG, out.b = look.leafB;
+        switch (out.tree) {
+            case 2: out.r = 0x80, out.g = 0xA7, out.b = 0x55; break;  // birch
+            case 3: out.r = 0x61, out.g = 0x99, out.b = 0x61; break;  // spruce
+            case 6: out.r = out.g = out.b = 255; break;                // cherry
+            default: break;
+        }
+    } else if (snow) {
+        out.ground = LodGround::Snow;
+        out.bareSnow = (c.flags & static_cast<std::uint8_t>(LodRealFlag::BareSnow)) != 0;
+        out.r = out.g = out.b = 255;
+    } else {
+        out.ground = groundOf(name);
+        // Only grass (and mycelium) is tinted by the biome; a dirt path, sand or stone keeps the picture's own colour.
+        const bool tinted = has(name, "grass_block") || has(name, "mycelium");
+        if (tinted) out.r = look.r, out.g = look.g, out.b = look.b;
+        else out.r = out.g = out.b = 255;
+    }
+
+    // The material profile of the column: the runs the chunk really has, each with the tint it is drawn with (the
+    // biome's foliage on leaves, its grass on grass, the fluid's own colour on water, lava and ice, and the picture's
+    // own colours on everything else). A block the LOD has no family for keeps its own picture: it is not drawn as a
+    // generic kind (that is the whole point of keeping the runs).
+    out.bandCount = static_cast<std::uint8_t>(std::min<int>(c.bandCount, kLodBands));
+    for (int i = 0; i < out.bandCount; ++i) {
+        const LodRealBand& source = c.bands[static_cast<std::size_t>(i)];
+        LodBand& band = out.bands[static_cast<std::size_t>(i)];
+        band.layer = source.layer;
+        band.thickness = source.thickness;
+        if (source.block == 0) continue;  // a gap (air): its layer stays 0 and the wall has a hole there
+        const std::string& bandName = registry.type(static_cast<Block>(source.block)).name;
+        if (has(bandName, "leaves")) {
+            band.r = look.leafR, band.g = look.leafG, band.b = look.leafB;
+            switch (leafKind(bandName)) {
+                case 2: band.r = 0x80, band.g = 0xA7, band.b = 0x55; break;  // birch
+                case 3: band.r = 0x61, band.g = 0x99, band.b = 0x61; break;  // spruce
+                case 6: band.r = band.g = band.b = 255; break;               // cherry
+                default: break;
+            }
+        } else if (has(bandName, "grass_block") || has(bandName, "mycelium")) {
+            band.r = look.r, band.g = look.g, band.b = look.b;
+        } else if (has(bandName, "water") || has(bandName, "lava") || has(bandName, "ice")) {
+            band.r = out.r, band.g = out.g, band.b = out.b;  // the fluid's own colour (the sea's depth gradient, the lava's orange)
+        }
+    }
+
+    // The real sky/block light (0..15), turned into the colour and brightness the game's own light map gives it
+    // (assets/shaders/core/lightmap.fsh): brightness = sky/(4 - 3*sky) + (block/(4 - 3*block))*1.4, the block light warm
+    // (#FFD88C, towards white at its brightest), clamped to 1. The curve matters as much as the value: a linear level/15
+    // was still 0.8 at level 12 where the game is at 0.5, and 0.47 at level 7 where the game is at 0.18, so the shaded
+    // cells of a valley or a pit came out 1.5 to 2.6 times too bright. The block light also lights a place warmly, which
+    // max() alone did not. A predicted column keeps the neighbour-shade LodSurface::shadeOf gives it.
+    const float sky = static_cast<float>(std::max<int>(c.sky, 0)) / 15.0f;
+    const float block = static_cast<float>(std::max<int>(c.block, 0)) / 15.0f;
+    const float parabolic = (2.0f * block - 1.0f) * (2.0f * block - 1.0f);
+    const float white = 0.9f * parabolic;  // how far the block light's colour has come towards white
+    const float blockBrightness = block / (4.0f - 3.0f * block) * 1.4f;
+    const float skyBrightness = sky / (4.0f - 3.0f * sky);
+    const float lr = std::min(1.0f, skyBrightness + blockBrightness);
+    const float lg = std::min(1.0f, skyBrightness + blockBrightness * ((1.0f - white) * 0.84705883f + white));
+    const float lb = std::min(1.0f, skyBrightness + blockBrightness * ((1.0f - white) * 0.54901963f + white));
+    const float brightest = std::max(lr, std::max(lg, lb));
+    out.shade = byteOf(brightest * 255.0f);
+    if (brightest > 0.0f) {
+        // The hue of the light goes into the tints (the shade above carries its brightness), so a torch in a real column
+        // lights its wall warm instead of white. Sky light alone is white: the ratios are 1 and nothing changes.
+        const auto warm = [](std::uint8_t channel, float ratio) { return static_cast<std::uint8_t>(std::clamp(static_cast<float>(channel) * ratio + 0.5f, 0.0f, 255.0f)); };
+        out.r = warm(out.r, lr / brightest), out.g = warm(out.g, lg / brightest), out.b = warm(out.b, lb / brightest);
+        for (std::size_t i = 0; i < static_cast<std::size_t>(out.bandCount); ++i) {
+            LodBand& band = out.bands[i];
+            band.r = warm(band.r, lr / brightest), band.g = warm(band.g, lg / brightest), band.b = warm(band.b, lb / brightest);
+        }
+    }
+    return true;
 }
 
 LodGrid LodSurface::grid(int originX, int originZ, int cell, int cells, LodMode mode) const {
@@ -298,9 +470,8 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
             }
         }
     } else if (mode == LodMode::Approximate) {
-        // The far end: the preliminary surface on a four-column grid, interpolated between. It is a
-        // shape for the horizon, not the ground (the near and middle read real heights), and it costs
-        // a sixteenth of Preliminary's height work; the paint below still gives every column its biome.
+        // The stand-in: the preliminary surface on a four-column grid, interpolated between. It is a shape for the gap while the real tile is made (and no longer used for
+        // the far end, which now reads real heights too), and it costs a sixteenth of Preliminary's height work; the paint below still gives every column its biome.
         std::vector<int> nodes;
         for (int g = 0; g < side; g += 4) nodes.push_back(g);
         if (nodes.back() != side - 1) nodes.push_back(side - 1);
@@ -343,12 +514,14 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
             for (int gi = 0; gi < side; ++gi) floors[at(gi, gj)] = generator_->preliminarySurfaceAt(xOf(gi), zOf(gj));
         }
     }
+    const int nodeStride = cell <= 8 ? 8 : 16;  // (a far cell is wide: every sixteenth column is plenty of correction for it)
     if (mode == LodMode::Residual) {
-        // The real height on a sparse grid (every 8th column, and the last one), and the difference from the preliminary surface spread over the columns between.
+        // The real height on a sparse grid (every eighth column, or every sixteenth for the far end, and the last one), and the difference from the preliminary surface spread
+        // over the columns between.
         // (Every fourth column was one exact height in sixteen: four times the exact probes for a correction that is interpolated anyway, and each probe is a gallop
         // through the density, the most expensive thing a column does.)
         std::vector<int> nodes;
-        for (int g = 0; g < side; g += 8) nodes.push_back(g);
+        for (int g = 0; g < side; g += nodeStride) nodes.push_back(g);
         if (nodes.back() != side - 1) nodes.push_back(side - 1);
         const auto n = static_cast<int>(nodes.size());
         std::vector<std::vector<float>> residualRow(static_cast<std::size_t>(n));
@@ -393,8 +566,9 @@ void LodSurface::gridRows(int originX, int originZ, int cell, int cells, LodMode
     const int biomeStride = cell <= 2 ? 1 : (cell <= 8 ? cell * 2 : cell * 4);
     BiomeCache biomes;
     for (int gj = g0; gj <= g1; ++gj) {
-        for (int gi = 0; gi < side; ++gi) out.columns[at(gi, gj)] = paint(xOf(gi), zOf(gj), floors[at(gi, gj)], true, &biomes, biomeStride);
+        for (int gi = 0; gi < side; ++gi) out.columns[at(gi, gj)] = paint(xOf(gi), zOf(gj), floors[at(gi, gj)], true, cell, &biomes, biomeStride);
     }
+    // (The light of a cell comes from its neighbours, and the mesher has them all: LodRenderer::buildColumns reads them there, so that no band depends on another.)
 }
 
 }  // namespace falcon::worldgen

@@ -295,7 +295,10 @@ public:
     // Writes the player, the items lying about and every changed block to <world>/falcon_save.dat. Only worlds Falcon made are saved (a world made by
     // Minecraft is not ours to write into), and not from test runs (a pinned camera, --capture, --bench) unless FALCON_SAVE=1. Also done every five minutes.
     void save();
-    void setSavingEnabled(bool enabled) { savingEnabled_ = enabled; }
+    void setSavingEnabled(bool enabled) {
+        savingEnabled_ = enabled;
+        renderer_.setLodStoreWritable(enabled || std::getenv("FALCON_SAVE") != nullptr);  // (the LOD folder follows the save switch)
+    }
     [[nodiscard]] const WorldEdits& edits() const { return *edits_; }
 
     // ---- F5: the camera ----

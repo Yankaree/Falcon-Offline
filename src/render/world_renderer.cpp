@@ -18,6 +18,42 @@
 namespace falcon {
 namespace {
 
+// One version for every real-chunk LOD summary ever made: a newer summary always wins over one an older job still holds.
+std::atomic<std::uint32_t> gLodRealVersion{0};
+// A/B switch: FALCON_LOD_PREDICTED=1 keeps the old predicted-only LODs (no summaries are made and no real columns are
+// used), so one build can be measured against the other without changing the world or the options.
+const bool gLodPredictedOnly = std::getenv("FALCON_LOD_PREDICTED") != nullptr;
+
+// The top and side picture of the block that is really on top of a column, from the same model data the chunk mesher
+// uses. Runs on the main thread when a summary is published (a worker must not touch BlockModels after the renderer is
+// gone); it is a cache lookup per column once the state has been baked.
+void resolveLodLayers(worldgen::LodChunkSummary& summary, const BlockModels& models) {
+    // The picture a column's side is drawn with: the first face the block's model really has (a plant or a fluid model
+    // may have none of the sides; the top and the bottom stand in then, so no wall is ever left without a picture).
+    const auto sideLayerOf = [](const StateRender& state) {
+        for (const int face : {kNorth, kEast, kSouth, kWest, kUp, kDown}) {
+            if (state.faceLayer[static_cast<std::size_t>(face)] != 0) return state.faceLayer[static_cast<std::size_t>(face)];
+        }
+        return static_cast<std::uint16_t>(0);
+    };
+    for (worldgen::LodRealColumn& column : summary.columns) {
+        if (column.topBlock == 0) continue;
+        const StateRender& state = models.render(static_cast<Block>(column.topBlock));
+        column.topLayer = state.faceLayer[kUp] != 0 ? state.faceLayer[kUp] : state.faceLayer[kNorth];
+        column.sideLayer = sideLayerOf(state);
+        // The side picture of every run of the column's material profile: the wall of a cliff is drawn from them, so
+        // each is the picture of the block that is really there (a block no LOD family knows is still itself). A run
+        // that already has its picture keeps it: a summary made again by a light update is a copy of one resolved
+        // before, so a relight costs no lookups for the runs (only the new block's own run needs one).
+        for (int i = 0; i < column.bandCount; ++i) {
+            worldgen::LodRealBand& band = column.bands[static_cast<std::size_t>(i)];
+            if (band.block == 0 || band.layer != 0) continue;  // (air stays a gap; a run resolved before keeps its picture)
+            band.layer = sideLayerOf(models.render(static_cast<Block>(band.block)));
+            if (band.layer == 0) band.layer = models.layerFor(std::string("minecraft:block/stone"));  // (a block with no picture must not become a hole)
+        }
+    }
+}
+
 // The world's shaders. The #version line and a few #define lines in front of them are added when they are built (worldShaderSource), so
 // the same text serves the variants that are compared with each other: LIGHT_LUT (the light map as a 16 x 16 picture instead of
 // arithmetic on every pixel) and FLAT_NORMAL (a face's direction from the vertex instead of from screen derivatives).
@@ -459,6 +495,14 @@ WorldRenderer::WorldRenderer(BlockModels& models, std::int64_t seed, TerrainStyl
 }
 
 WorldRenderer::~WorldRenderer() {
+    // The LOD folder gets what the fill made but no frame had time to write: the bytes have to be made before the pool
+    // (which a moment ago could have made them) is dropped, so they are made and written here on this thread.
+    if (lodStore_.pendingRegions() > 0) {
+        while (auto region = lodStore_.takeRegion()) world::LodStore::writeRegionFile(*region);
+        falcon::log::line("lod store: %ld summaries read, %ld found, %ld kept, %ld region files written\n", lodStore_.stats().reads, lodStore_.stats().hits,
+                          lodStore_.stats().writes, lodStore_.stats().regions);
+    }
+    lodStore_.close();
     if (lightmapTex_ != 0) gl::DeleteTextures(1, &lightmapTex_);
     if (commandBuffer_ != 0) gl::DeleteBuffers(1, &commandBuffer_);
     if (offsetBuffer_ != 0) gl::DeleteBuffers(1, &offsetBuffer_);
@@ -710,15 +754,18 @@ bool WorldRenderer::neighborsLoaded(ChunkPos pos) const {
     return true;
 }
 
-void WorldRenderer::requestChunk(ChunkPos pos, float priority) {
+void WorldRenderer::requestChunk(ChunkPos pos, float priority, bool forTheLods) {
     chunkRequested_.insert(pos);
     ++generating_;
-    pool_.submit(priority, [this, pos] {
+    // (read here, on the main thread: a fill chunk is how far the LODs ask beyond the chunks)
+    const int fillRadius = lodFillRadius_.load();
+    pool_.submit(priority, [this, pos, forTheLods, fillRadius] {
         std::shared_ptr<Chunk> chunk;
         const int dx = pos.x - playerChunkX_.load();
         const int dz = pos.z - playerChunkZ_.load();
         const int far = wantedRadius_.load() + 3;
-        if (dx * dx + dz * dz <= far * far || inZoom(pos, true)) {  // else: the player moved on
+        const int fillFar = fillRadius + 2;
+        if (dx * dx + dz * dz <= far * far || inZoom(pos, true) || (forTheLods && dx * dx + dz * dz <= fillFar * fillFar)) {  // else: the player moved on
             if (std::shared_ptr<Chunk> cached = chunkCache_.take(pos)) {
                 chunk = std::move(cached);  // it was here before: its blocks (and anything the player changed) come back from the small copy
             } else if (overworld_) {
@@ -738,9 +785,16 @@ void WorldRenderer::requestChunk(ChunkPos pos, float priority) {
             }
             if (edits_ && chunk) edits_->applyTo(pos, *chunk);  // what the player changed here comes back (a chunk from the cache has it already)
         }
+        ChunkResult result{pos, std::move(chunk), nullptr};
+        // The compact real surface for the hybrid LODs, made here where the chunk's sections are hot and private. No
+        // chunk is generated again for it, and nothing of the main thread's Level is read.
+        if (result.chunk && lodRealWanted_.load()) {
+            result.summary = std::make_shared<worldgen::LodChunkSummary>(
+                worldgen::buildLodChunkSummary(*result.chunk, pos, static_cast<std::uint32_t>(++gLodRealVersion)));
+        }
         {
             std::lock_guard<std::mutex> lock(resultsMutex_);
-            chunkResults_.push_back({pos, std::move(chunk)});
+            chunkResults_.push_back(std::move(result));
         }
         --generating_;
     });
@@ -892,10 +946,11 @@ void WorldRenderer::requestMeshes(ChunkPos pos) {
     }
 }
 
-void WorldRenderer::acceptChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk) {
+void WorldRenderer::acceptChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk, std::shared_ptr<worldgen::LodChunkSummary> summary) {
     // A chunk from a server comes with the light the server worked out, so there is nothing to light here (requestLight leaves it alone).
     const bool litByServer = chunk->light != nullptr;
     level_.putChunk(pos, std::move(chunk));
+    if (summary) publishRealSummary(pos, std::move(summary));
     // This chunk may complete the surroundings of itself and of its eight neighbours: they can be lit now, and a chunk that already has its light can be meshed.
     for (int dz = -1; dz <= 1; ++dz) {
         for (int dx = -1; dx <= 1; ++dx) {
@@ -906,6 +961,37 @@ void WorldRenderer::acceptChunk(ChunkPos pos, std::shared_ptr<Chunk> chunk) {
     }
 }
 
+void WorldRenderer::publishRealSummary(ChunkPos pos, std::shared_ptr<worldgen::LodChunkSummary> summary) {
+    if (!summary) return;
+    resolveLodLayers(*summary, models_);  // the real top/side picture, from the same models the chunks use
+    std::shared_ptr<const worldgen::LodChunkSummary> stored = std::move(summary);
+    realSummaries_[pos] = stored;
+    realDirty_.erase(pos);
+    lodStore_.write(pos, stored);  // (the world's LOD folder: an edited or relit chunk's newest columns replace the old ones)
+    if (lod_ && lodSettings_.enabled) lod_->submitRealChunk(pos, stored);
+}
+
+void WorldRenderer::refreshRealSummary(ChunkPos pos) {
+    const Chunk* chunk = level_.chunk(pos);
+    if (chunk == nullptr) {
+        realSummaries_.erase(pos);
+        return;  // (the LOD keeps its own copy: the chunk is not loaded here, which is not the same as changed)
+    }
+    auto summary = std::make_shared<worldgen::LodChunkSummary>(worldgen::buildLodChunkSummary(*chunk, pos, static_cast<std::uint32_t>(++gLodRealVersion)));
+    if (chunk->light) {
+        for (int z = 0; z < worldgen::kLodRealWidth; ++z) {
+            for (int x = 0; x < worldgen::kLodRealWidth; ++x) {
+                worldgen::LodRealColumn& column = summary->columns[static_cast<std::size_t>(z * worldgen::kLodRealWidth + x)];
+                // The light of the block *above* the top: light does not go into a solid block, so a column read at its
+                // own top block is dark whatever the sky is (a lit surface stayed black over a whole river valley).
+                column.sky = static_cast<std::uint8_t>(chunk->light->skyAt(x, column.topY + 1, z));
+                column.block = static_cast<std::uint8_t>(chunk->light->blockAt(x, column.topY + 1, z));
+            }
+        }
+    }
+    publishRealSummary(pos, std::move(summary));
+}
+
 void WorldRenderer::applyLight(LightResult&& r) {
     lightRequested_.erase(r.pos);
     const auto stamp = lightStamps_.find(r.pos);
@@ -913,6 +999,20 @@ void WorldRenderer::applyLight(LightResult&& r) {
     if (chunk == nullptr || stamp == lightStamps_.end() || stamp->second != r.stamp) return;  // gone, or a newer job is on its way
     const std::shared_ptr<const ChunkLight> old = chunk->light;
     chunk->light = r.light;
+    // The real LOD surface of this chunk carries the same sky/block light the chunks use (at the top of each column).
+    const auto real = realSummaries_.find(r.pos);
+    if (real != realSummaries_.end() && real->second) {
+        auto summary = std::make_shared<worldgen::LodChunkSummary>(*real->second);
+        summary->version = static_cast<std::uint32_t>(++gLodRealVersion);
+        for (int z = 0; z < worldgen::kLodRealWidth; ++z) {
+            for (int x = 0; x < worldgen::kLodRealWidth; ++x) {
+                worldgen::LodRealColumn& column = summary->columns[static_cast<std::size_t>(z * worldgen::kLodRealWidth + x)];
+                column.sky = static_cast<std::uint8_t>(r.light->skyAt(x, column.topY + 1, z));  // (the block above: see refreshRealSummary)
+                column.block = static_cast<std::uint8_t>(r.light->blockAt(x, column.topY + 1, z));
+            }
+        }
+        publishRealSummary(r.pos, std::move(summary));
+    }
     if (!old) {  // the first light: this chunk and its neighbours may be meshable now
         for (int dz = -1; dz <= 1; ++dz) {
             for (int dx = -1; dx <= 1; ++dx) {
@@ -1030,22 +1130,58 @@ void WorldRenderer::uploadMesh(MeshResult&& result) {
     quadsTotal_ += result.vertices.size() / 4;
 }
 
+void WorldRenderer::setLodStore(const std::filesystem::path& worldDirectory) {
+    std::string error;
+    if (!lodStore_.open(worldDirectory, lodStore_.writable(), error)) {
+        falcon::log::line("lod store: %s\n", error.c_str());
+        return;
+    }
+    falcon::log::line("lod store: %s (%s)\n", lodStore_.directory().string().c_str(), lodStore_.writable() ? "read and write" : "read only");
+}
+
+void WorldRenderer::setLodStoreWritable(bool writable) {
+    lodStore_.setWritable(writable && lodStore_.readable());
+}
+
 void WorldRenderer::setLods(const LodSettings& settings) {
     lodSettings_ = settings;
     lodSettings_.enabled = settings.enabled && overworld_ != nullptr && !remote_ && lodsAllowed_;
-    if (lodSettings_.enabled && !lod_) {
+    // The LOD fill radius (GameOptions::lodRealRadius): the chunks out from the player whose columns come from the real
+    // generator. FALCON_LOD_FILL overrides it (0 turns it off), the way the other test switches work.
+    {
+        const int requested = std::clamp(settings.realRadiusChunks, 0, 96);  // (the LOD folder carries what the memory cannot)
+        if (const char* fill = std::getenv("FALCON_LOD_FILL")) lodFillRadius_.store(std::clamp(std::atoi(fill), 0, 96));
+        else lodFillRadius_.store(lodSettings_.enabled ? requested : 0);
+    }    if (lodSettings_.enabled && !lod_) {
         std::vector<worldgen::LodTrees> trees;  // what each biome grows, so that the distant forests can be drawn
         if (decorator_) {
             trees.resize(overworld_->biomes().size());
             for (std::size_t i = 0; i < trees.size(); ++i) trees[i] = decorator_->treeFacts(static_cast<worldgen::BiomeId>(i));
         }
-        lod_ = std::make_unique<LodRenderer>(overworld_, std::move(trees), pool_, models_);
+        lod_ = std::make_unique<LodRenderer>(overworld_, std::move(trees), overworld_->seed(), pool_, models_);
     }
     if (lod_) lod_->setSettings(lodSettings_);
+
+    // The real summaries are made by the chunk workers only while the LODs are on; turning them off gives the memory
+    // back and makes every LOD tile predicted again.
+    // Every tile whose cells are not wider than a chunk reads them (LodRenderer::kMaxRealCell), and they are kept while
+    // the player moves on, so what the player has walked through stays accurate out to the LOD radius.
+    const bool wanted = lod_ != nullptr && lodSettings_.enabled && lodSettings_.detail != kLodDetailLow && !gLodPredictedOnly;
+    const bool was = lodRealWanted_.exchange(wanted);
+    if (!wanted) {
+        if (was) {  // just turned off: give the summaries and the real tiles back
+            realDirty_.clear();
+            realSummaries_.clear();
+            if (lod_) lod_->clearRealChunks();
+        }
+    } else if (!was) {
+        // Turned on with chunks already loaded: their summaries are made a couple a frame in update().
+        for (const auto& entry : level_.chunks()) realDirty_.insert(entry.first);
+    }
 }
 
 LodRenderer::Bench WorldRenderer::lodBench(double camX, double camZ, int nearChunks, int radiusChunks, int detail, int threads) {
-    setLods({true, radiusChunks, detail});
+    setLods({true, radiusChunks, detail, 0});  // (the bench reads these columns from wherever the chunks are: no fill)
     if (!lod_) return {};
     return lod_->bench(camX, camZ, nearChunks, radiusChunks, detail, threads);
 }
@@ -1064,6 +1200,8 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
     lastRadius_ = renderDistance;
 
     // Chunks the workers finished.
+    static long fillAsked = 0, fillDone = 0, fillRead = 0;                    // (the LOD fill's counters and speed log, below)
+    static auto fillStarted = std::chrono::steady_clock::now(), fillLogged = fillStarted;
     std::vector<ChunkResult> done;
     {
         std::lock_guard<std::mutex> lock(resultsMutex_);
@@ -1071,11 +1209,25 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
     }
     for (ChunkResult& r : done) {
         chunkRequested_.erase(r.pos);
-        if (r.chunk == nullptr) continue;  // dropped: the player went elsewhere
+        if (r.chunk == nullptr) {
+            if (lodFill_.erase(r.pos) > 0) ++fillDone;  // (a fill chunk the worker dropped counts as done)
+            continue;  // dropped: the player went elsewhere
+        }
         const int dx = r.pos.x - pcx;
         const int dz = r.pos.z - pcz;
         const int stream = streamRadius(renderDistance);
-        if (dx * dx + dz * dz <= stream * stream || inZoom(r.pos, true)) acceptChunk(r.pos, std::move(r.chunk));
+        if (dx * dx + dz * dz <= stream * stream || inZoom(r.pos, true)) {
+            lodFill_.erase(r.pos);
+            acceptChunk(r.pos, std::move(r.chunk), std::move(r.summary));
+        } else if (lodFill_.erase(r.pos) > 0 && r.summary && lod_ != nullptr) {
+            // Made for the LODs only: its pictures are resolved (a worker must not touch BlockModels) and the summary goes
+            // straight to the LOD store, which keeps it and trims it by distance. The chunk itself is dropped here, and the
+            // summary is also written to the world's LOD folder, so this chunk is never generated for the LODs again.
+            ++fillDone;
+            resolveLodLayers(*r.summary, models_);
+            lodStore_.write(r.pos, r.summary);  // (before the move: the store keeps the newest copy of the same bytes)
+            lod_->submitRealChunk(r.pos, std::shared_ptr<const worldgen::LodChunkSummary>(std::move(r.summary)));
+        }
     }
 
     // A server's chunks that came (and the ones it says to forget).
@@ -1097,6 +1249,9 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
                     dropSections(old);
                     level_.removeChunk(old);
                 }
+                realSummaries_.clear();
+                realDirty_.clear();
+                if (lod_) lod_->clearRealChunks();
                 continue;
             }
             acceptChunk(pos, std::move(chunk));
@@ -1115,6 +1270,18 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         lit.swap(lightResults_);
     }
     for (LightResult& r : lit) applyLight(std::move(r));
+
+    // A few real summaries that an edit (or turning the LODs on) made stale are built again each frame: the scan is
+    // cheap but not free, and a batch of edits must not make one frame do hundreds of them.
+    if (lodRealWanted_.load()) {
+        int refreshed = 0;
+        for (auto it = realDirty_.begin(); it != realDirty_.end() && refreshed < 4;) {
+            const ChunkPos pos = *it;
+            it = realDirty_.erase(it);
+            refreshRealSummary(pos);
+            ++refreshed;
+        }
+    }
 
     if (moved && !remote_) {
         // Ask for every missing chunk in range (a ring wider than the drawn one, so the drawn chunks have their
@@ -1141,6 +1308,11 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         }
         for (const ChunkPos& pos : unload) {
             dropSections(pos);
+            realSummaries_.erase(pos);
+            realDirty_.erase(pos);
+            // The LOD keeps its summary of this chunk (LodRenderer::trimRealChunks lets the ones furthest from the camera
+            // go when the budget is full): a chunk the player has been to is the only accurate distant ground there is,
+            // and the whole point of the summaries is that they outlive the chunk's stay in the level.
             const auto found = level_.chunks().find(pos);
             std::shared_ptr<Chunk> gone = found != level_.chunks().end() ? found->second : nullptr;
             level_.removeChunk(pos);
@@ -1152,6 +1324,70 @@ void WorldRenderer::update(double playerX, double playerZ, int renderDistance, d
         }
         chunkCache_.trim({pcx, pcz});
         refreshLeafDetail();
+    }
+    // LOD fill (FALCON_LOD_FILL=n, an experiment): the LODs' columns beyond the chunks that are loaded come from the real
+    // generator too. Each chunk is generated by the same workers (so a column here is exactly the column the chunk will have
+    // when the player walks up to it), only its compact summary is kept, and the chunk is dropped. Asked for after every
+    // real chunk, a bounded number a frame, so the ring the player needs always comes first.
+    {
+        const int fillRadius = lodFillRadius_.load();
+        if (fillRadius > 0 && lod_ != nullptr && lodSettings_.enabled && !remote_) {
+            const int generateRadius = streamRadius(renderDistance);
+            int asked = 0, read = 0;
+            for (const Offset& o : offsetsByDistance()) {
+                if (o.d2 > fillRadius * fillRadius) break;
+                if (o.d2 <= generateRadius * generateRadius) continue;  // those are made for real above
+                const ChunkPos pos{pcx + o.dx, pcz + o.dz};
+                if (level_.chunk(pos) != nullptr || chunkRequested_.contains(pos)) continue;
+                if (lod_->hasRealChunk(pos)) continue;  // its columns are already in the LOD store
+                // A previous visit made these columns already (world/lod_store.hpp). The store is read a region at a time
+                // (256 chunks, one file): a chunk-at-a-time read costs an open and an index parse each, and the fill asks for
+                // hundreds a second. What a region holds goes into the LOD store, so its chunks are then like any other real
+                // one and are not made again; what it does not hold is generated below.
+                const auto [regionX, regionZ] = world::LodStore::regionOfChunk(pos);
+                const long long regionKey = (static_cast<long long>(regionX) << 32) | static_cast<unsigned int>(regionZ);
+                if (lodRegionsRead_.insert(regionKey).second) {
+                    bool hadFile = false;
+                    for (auto& stored : lodStore_.readRegionOf(pos, hadFile)) {
+                        const ChunkPos at = stored->pos;
+                        lod_->submitRealChunk(at, std::move(stored));
+                        ++lodFillRead_;
+                        ++read;
+                    }
+                }
+                if (lod_->hasRealChunk(pos)) continue;  // it came with its region
+                lodFill_.insert(pos);
+                requestChunk(pos, static_cast<float>(o.d2) + 1.0e6f, true);
+                ++asked;
+                if (asked >= 48) break;  // (a frame's worth of chunk making; the rest next frame)
+            }
+            // How fast the fill goes: the chunks are made by the same workers (behind every real chunk), so this is the
+            // machine's own rate; the store's share is a file read a chunk. Printed every few seconds and once at the end.
+            fillAsked += asked;
+            fillRead += read;
+            const double since = std::chrono::duration<double>(std::chrono::steady_clock::now() - fillLogged).count();
+            const bool finished = asked + read == 0 && (fillAsked > 0 || fillRead > 0);
+            if ((fillAsked + fillRead > 0) && (since >= 5.0 || finished)) {
+                const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - fillStarted).count();
+                const long total = fillDone + fillRead;
+                const double perChunk = stats_.terrainTime.jobs > 0 ? stats_.terrainTime.milliseconds / static_cast<double>(stats_.terrainTime.jobs) : 0.0;
+                const double perDecorate = stats_.decorateTime.jobs > 0 ? stats_.decorateTime.milliseconds / static_cast<double>(stats_.decorateTime.jobs) : 0.0;
+                falcon::log::line("lod fill: %ld chunks made and %ld read from the store (%.1f a second, %.1f s; a chunk costs %.1f ms of terrain and %.1f of decoration), %zu out to the workers, out to %d chunks\n",
+                                  fillDone, fillRead, elapsed > 0.0 ? static_cast<double>(total) / elapsed : 0.0, elapsed, perChunk, perDecorate, lodFill_.size(), fillRadius);
+                if (finished) {  // a round is over: the next one starts when there is work again
+                    fillAsked = 0;
+                    fillDone = 0;
+                    fillRead = 0;
+                }
+                fillLogged = std::chrono::steady_clock::now();
+            }
+        }
+    }
+    // The LOD folder: what the fill has made goes to disk, one region a frame at most and on this thread, so a region is
+    // never written by two jobs at once (a region file is rewritten whole, so the last writer would win). A region holds
+    // 256 chunks; the fill touches one every few seconds, so this costs a few milliseconds now and then.
+    if (lodStore_.pendingRegions() > 0) {
+        if (auto region = lodStore_.takeRegion()) world::LodStore::writeRegionFile(*region);
     }
     if (statTick_ % 90 == 0) arenaMaybeShrink();  // (every second or two: after a lower render distance the buffer gets smaller)
 
@@ -1248,6 +1484,10 @@ void WorldRenderer::enterDimension(DimensionWorld world) {
     edits_ = std::move(world.edits);
     skylight_ = world.skylight;
     lodsAllowed_ = world.lods;
+    realSummaries_.clear();
+    realDirty_.clear();
+    lodRealWanted_ = false;
+    if (lod_) lod_->clearRealChunks();
     if (!lodsAllowed_) {
         lod_.reset();
         lodSettings_.enabled = false;
