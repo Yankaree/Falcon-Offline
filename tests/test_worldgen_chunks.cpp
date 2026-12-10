@@ -3,6 +3,7 @@
 
 #include "falcon/world/decoration.hpp"
 #include "falcon/worldgen/lod_surface.hpp"
+#include "falcon/worldgen/structure_template.hpp"
 
 // The surface the levels of detail are drawn from (worldgen/lod_surface.hpp), against the chunks the generator really makes: the ground read from whole chunks is the
 // chunk's own to a block, and the cheaper ways of getting a height are closer to it the more they are told (a corrected surface beats the bare preliminary one).
@@ -98,6 +99,61 @@ void testLodTrees(const GameData& gd, const falcon::BlockRegistry& registry) {
     CHECK(overLeaves * 10 >= leafColumns * 8);  // the LODs cover most of a forest's leaves with crowns
     CHECK(crownColumns * 10 >= crownsOverLeaves * 9);  // and a crown the LODs draw stands on leaves the decoration really placed
 }
+
+// The vanilla structure templates (worldgen/structure_template.hpp): the files a village is actually built from. Every house
+// of the plains village set has to parse, its blocks have to sit inside the size it declares, and its palette entries have to
+// be the game's own block state strings; without this the LODs' villages could never be the game's villages.
+void testStructureTemplates(const GameData& gd) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::path(gd.root) / "data" / "minecraft" / "structure";
+    std::error_code ec;
+    if (!fs::exists(root, ec)) {
+        std::printf("  structure templates: the game data has none here, skipped\n");
+        return;
+    }
+    long files = 0, blocks = 0, withNbt = 0, bad = 0;
+    std::string sample;
+    for (const char* set : {"village/plains/houses", "village/plains/streets", "village/plains/town_centers", "village/plains/templates"}) {
+        const fs::path dir = root / fs::path(set);
+        if (!fs::exists(dir, ec)) continue;
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".nbt") continue;
+            std::ifstream file(entry.path(), std::ios::binary);
+            std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+            const auto piece = falcon::worldgen::StructureTemplate::read(bytes);
+            CHECK(piece.has_value());
+            if (!piece) {
+                ++bad;
+                continue;
+            }
+            ++files;
+            CHECK(piece->size[0] > 0 && piece->size[1] > 0 && piece->size[2] > 0);
+            CHECK(!piece->palette.empty());
+            for (const auto& block : piece->blocks) {
+                if (block.x < 0 || block.x >= piece->size[0] || block.y < 0 || block.y >= piece->size[1] || block.z < 0 || block.z >= piece->size[2]) ++bad;
+                if (block.hasNbt) ++withNbt;
+            }
+            blocks += static_cast<long>(piece->blocks.size());
+            // The palette entries are the game's block state strings ("minecraft:oak_planks", and with properties "minecraft:oak_stairs[facing=east,...]").
+            for (const std::string& state : piece->palette) CHECK(!state.empty());
+            if (sample.empty()) sample = piece->palette[0];
+        }
+    }
+    CHECK(files >= 10);  // the plains village alone has more pieces than this
+    CHECK(bad == 0);
+    CHECK(blocks > 100);
+    CHECK(withNbt > 0);  // doors, beds, chests ... keep their tag
+    std::printf("  structure templates: %ld pieces, %ld blocks, %ld block entities (first palette entry %s)\n", files, blocks, withNbt, sample.c_str());
+
+    // A full piece's blocks are a building, not a handful: the town centre and the houses are the big ones.
+    const auto house = falcon::worldgen::StructureTemplate::readFile(gd.root.string(), "structure/village/plains/houses/plains_small_house_1.nbt");
+    CHECK(house.has_value());
+    if (house) {
+        CHECK(house->blocks.size() > 200);
+        CHECK(house->size[1] <= 32);  // no village house is a tower
+    }
+}
+
 
 // The carvers and the ores (worldgen/underground.hpp): caves cut into the rock and join across chunk borders, lava lies at the bottom of them, the ores appear in their
 // stone and deepslate variants, and a chunk is the same however often it is made.
@@ -345,6 +401,7 @@ int main() {
                     testUnderground(gd, *registry, *gen);
                     testLodSurface(gd, *registry);
                     testLodTrees(gd, *registry);
+                    testStructureTemplates(gd);
                     performanceReport(gd, *registry);
                 }
             }
