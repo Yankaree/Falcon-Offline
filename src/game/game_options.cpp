@@ -116,6 +116,9 @@ void GameOptions::save(OptionsFile& f) const {
     f.set("lodsEnabled", lodsEnabled);
     f.set("lodChunkRadius", lodChunkRadius);
     f.set("lodDetail", lodDetail);
+    f.set("lodRealRadius", lodRealRadius);
+    f.set("zoomReach", zoomReach);
+    f.set("lodOverlay", lodOverlay);
     f.set("sky", skyEnabled);
     f.set("sun", sunEnabled);
     f.set("moon", moonEnabled);
@@ -251,6 +254,9 @@ void GameOptions::load(const OptionsFile& f) {
     lodsEnabled = f.getBool("lodsEnabled", lodsEnabled);
     lodChunkRadius = std::clamp(f.getInt("lodChunkRadius", lodChunkRadius), kLodMinChunks, kLodMaxChunks);
     lodDetail = std::clamp(f.getInt("lodDetail", lodDetail), 0, 2);
+    lodRealRadius = std::clamp(f.getInt("lodRealRadius", lodRealRadius), 0, 96);
+    zoomReach = std::clamp(f.getInt("zoomReach", zoomReach), 10, 60);
+    lodOverlay = f.getBool("lodOverlay", lodOverlay);
     skyEnabled = f.getBool("sky", skyEnabled);
     sunEnabled = f.getBool("sun", sunEnabled);
     moonEnabled = f.getBool("moon", moonEnabled);

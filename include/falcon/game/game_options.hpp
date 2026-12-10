@@ -143,6 +143,13 @@ struct GameOptions {
     bool lodsEnabled = true;              // (the Fancy preset, which is the default, has them)
     int lodChunkRadius = 128;             // kLodMinChunks..kLodMaxChunks (64 chunks to the whole world)
     int lodDetail = 1;
+    // "Real Terrain Distance": the chunks out from the player whose columns the LODs are built from the real generator (the
+    // chunk workers make the chunk, the LODs keep its compact columns, the chunk is dropped). 0: the LODs are the seed's
+    // prediction alone. 16..40 chunks (0, 16, 24, 32, 40 are what the option offers).
+    int lodRealRadius = 32;
+    // Falcon Extras (game/falcon_extras_screen.cpp): how far the zoom key's cone of real chunks reaches (chunks), and whether the debug overlay shows a line about the LODs.
+    int zoomReach = 40;
+    bool lodOverlay = true;
 
     // ---- video: the sky (the Sky page) ----
     bool skyEnabled = true;               // the sky itself: its colours, and the fog at the horizon is the sky's colour
