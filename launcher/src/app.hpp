@@ -4,6 +4,7 @@
 #include "game_files.hpp"
 #include "http.hpp"
 #include "mods.hpp"
+#include "offline_accounts.hpp"
 #include "setup.hpp"
 
 #include <nlohmann/json.hpp>
@@ -76,6 +77,7 @@ private:
     void finishSignIn(const MicrosoftTokens& tokens);
     [[nodiscard]] std::string fetchAvatar(const std::string& skinUrl);
     void launchJob();
+    void launchOfflineJob(const OfflineAccount& account);
     void mockJob(const std::string& which);
     void applyMockState(const std::string& which);
 
@@ -114,6 +116,13 @@ private:
     [[nodiscard]] nlohmann::json loadConfig() const;
     void saveConfig(const nlohmann::json& config) const;
     [[nodiscard]] std::filesystem::path accountFile() const;
+    [[nodiscard]] std::filesystem::path offlineAccountsFile() const;
+
+    // Offline accounts: local profiles that let Falcon start without a Microsoft account.
+    [[nodiscard]] std::vector<OfflineAccount> loadOfflineAccounts() const;
+    bool saveOfflineAccounts(const std::vector<OfflineAccount>& accounts) const;
+    [[nodiscard]] OfflineAccount findOfflineAccount(const std::string& uuid) const;
+    void markOfflineAccountUsed(const std::string& uuid);
 
     HttpClient& http_;
     AppOptions options_;

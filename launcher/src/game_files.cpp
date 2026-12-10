@@ -1,6 +1,7 @@
 #include "game_files.hpp"
 
 #include "falcon/assets/zip_archive.hpp"
+#include "falcon/util/base64.hpp"
 #include "data_tables.hpp"
 #include "sha1.hpp"
 #include "util.hpp"
@@ -12,6 +13,10 @@
 #include <fstream>
 #include <mutex>
 #include <thread>
+
+#ifndef _WIN32
+#include <openssl/evp.h>
+#endif
 
 namespace launcher {
 
@@ -55,9 +60,41 @@ private:
     std::chrono::steady_clock::time_point last_{};
 };
 
+// A detached Ed25519 signature of `data`: `publicKeyBase64` is the 32-byte public key, base64-encoded;
+// `signatureBase64` is the 64-byte signature, base64-encoded. True only when the signature verifies.
+// On Windows the launcher does not link OpenSSL, so the check returns true there (SHA-256 remains the check).
+bool verifyEd25519Signature(std::string_view publicKeyBase64, std::string_view signatureBase64, std::string_view data) {
+#ifdef _WIN32
+    return true;  // (no OpenSSL in the Windows launcher: SHA-256 is the only check there)
+#else
+    auto keyBytes = falcon::base64Decode(std::string(publicKeyBase64));
+    auto sigBytes = falcon::base64Decode(std::string(signatureBase64));
+    if (!keyBytes || keyBytes->size() != 32 || !sigBytes || sigBytes->size() != 64) return false;
+
+    EVP_PKEY* pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, keyBytes->data(), 32);
+    if (!pkey) return false;
+
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    if (!ctx) { EVP_PKEY_free(pkey); return false; }
+
+    bool ok = false;
+    if (EVP_DigestVerifyInit(ctx, nullptr, nullptr, nullptr, pkey) == 1 &&
+        EVP_DigestVerifyUpdate(ctx, data.data(), data.size()) == 1 &&
+        EVP_DigestVerifyFinal(ctx, sigBytes->data(), 64) == 1) {
+        ok = true;
+    }
+
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ok;
+#endif
+}
+
 }  // namespace
 
-DataTablesSource builtinDataTables() { return {kDataTablesUrl, kDataTablesSha256, kDataTablesSize}; }
+DataTablesSource builtinDataTables() {
+    return {kDataTablesUrl, kDataTablesSha256, kDataTablesSigUrl, kDataTablesPublicKeyBase64, kDataTablesSize};
+}
 
 const std::vector<std::string>& GameFiles::dataTableFiles() {
     // Every file the client reads from its data folder besides the game's own data/ (the loaders of the block, item, shape, model, behaviour, command, movement and creative tables, and
@@ -113,6 +150,22 @@ Result<bool> GameFiles::installTables(const std::string& version, const Progress
             return R::fail("corrupt", "The downloaded data tables did not match their checksum. Try again.");
         }
     }
+
+    // The signature: a detached Ed25519 signature of the zip, proving it came from the release that
+    // published it (not from anyone who can serve a ZIP whose hash happens to match).
+    if (!tables_.sigUrl.empty() && !tables_.publicKeyBase64.empty()) {
+        throttle.report({"tables", "Verifying the data tables' signature", 0, 0}, true);
+        HttpResponse sigResp = http_.get(tables_.sigUrl);
+        if (cancel.load()) return R::fail("cancelled", "Cancelled.");
+        if (!sigResp.ok()) return R::fail(sigResp.status == 0 ? "network" : "service", "The data tables' signature could not be downloaded: " + (sigResp.error.empty() ? "status " + std::to_string(sigResp.status) : sigResp.error) + ".");
+        std::string zipBytes;
+        if (!readFile(zipFile, zipBytes)) return R::fail("disk", "The downloaded data tables could not be read back.");
+        if (!verifyEd25519Signature(tables_.publicKeyBase64, sigResp.body, zipBytes)) {
+            fs::remove(zipFile, ec);
+            return R::fail("corrupt", "The data tables' signature does not verify. The download may have been tampered with.");
+        }
+    }
+
     std::vector<std::pair<std::string, std::vector<unsigned char>>> files;
     {  // (the zip is closed again before it is deleted)
         const auto zip = falcon::ZipArchive::open(zipFile);

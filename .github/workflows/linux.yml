@@ -97,6 +97,20 @@ jobs:
           echo "game exit code ${PIPESTATUS[0]}"
           ls -l shots
 
+      # Offline play: no Microsoft account, no ownership check, no FALCON_MC_TOKEN. The client starts with --offline and a bare username.
+      - name: The game, offline, in a hidden window, in a world
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        timeout-minutes: 10
+        run: |
+          mkdir -p shots "$RUNNER_TEMP/scratch-offline"
+          cmake --build build --target falcon_make_world -j 4
+          build/tests/falcon_make_world "$RUNNER_TEMP/scratch-offline/saves" "Offline World" 12345 creative
+          timeout 240 xvfb-run -a -s "-screen 0 1280x800x24" build/Falcon --assets "$RUNNER_TEMP/game/26.3/assets" --data "$RUNNER_TEMP/game/26.3" --game-dir "$RUNNER_TEMP/scratch-offline" \
+            --offline --username "OfflinePlayer" --play "Offline World" --mute --render-distance 8@0.5 --gamemode creative --cam 96.5,72,73.5,-35,12 --size 1280x720 --capture shots/world-offline.png --capture-after 12 2>&1 | tail -40
+          echo "game exit code ${PIPESTATUS[0]}"
+          ls -l shots
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

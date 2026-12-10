@@ -284,6 +284,34 @@ std::string App::gameIdleStatus() const { return files_.isInstalled(options_.gam
 
 fs::path App::accountFile() const { return dataRoot() / "account.bin"; }
 
+fs::path App::offlineAccountsFile() const { return dataRoot() / "offline_accounts.json"; }
+
+std::vector<OfflineAccount> App::loadOfflineAccounts() const {
+    return launcher::loadOfflineAccounts(offlineAccountsFile());
+}
+
+bool App::saveOfflineAccounts(const std::vector<OfflineAccount>& accounts) const {
+    return launcher::saveOfflineAccounts(offlineAccountsFile(), accounts);
+}
+
+OfflineAccount App::findOfflineAccount(const std::string& uuid) const {
+    for (const OfflineAccount& a : loadOfflineAccounts()) {
+        if (a.uuid == uuid) return a;
+    }
+    return {};
+}
+
+void App::markOfflineAccountUsed(const std::string& uuid) {
+    std::vector<OfflineAccount> accounts = loadOfflineAccounts();
+    for (OfflineAccount& a : accounts) {
+        if (a.uuid == uuid) {
+            a.lastUsed = nowSeconds();
+            break;
+        }
+    }
+    saveOfflineAccounts(accounts);
+}
+
 json App::loadConfig() const {
     std::string text;
     if (readFile(dataRoot() / "launcher.json", text)) {
@@ -358,6 +386,49 @@ std::string App::handleMessage(const std::string& message) {
             s["auth"]["error"] = nullptr;
             s["auth"]["message"] = "";
         });
+        return ok();
+    }
+    if (method == "getOfflineAccounts") {
+        std::vector<OfflineAccount> accounts = loadOfflineAccounts();
+        json out = json::array();
+        for (const OfflineAccount& a : accounts) {
+            out.push_back(json{{"uuid", a.uuid}, {"name", a.name}, {"createdAt", a.createdAt}, {"lastUsed", a.lastUsed}});
+        }
+        return ok(json{{"accounts", out}});
+    }
+    if (method == "createOfflineProfile") {
+        const std::string name = stringParam(params, "name");
+        if (name.empty() || name.size() > 50) return fail("bad_name", "Choose a profile name between 1 and 50 characters.");
+        std::vector<OfflineAccount> accounts = loadOfflineAccounts();
+        for (const OfflineAccount& a : accounts) {
+            if (a.name == name) return fail("dup_name", "A profile with that name already exists.");
+        }
+        OfflineAccount fresh;
+        fresh.name = name;
+        fresh.uuid = newOfflineUuid();
+        fresh.createdAt = nowSeconds();
+        fresh.lastUsed = fresh.createdAt;
+        accounts.push_back(fresh);
+        if (!saveOfflineAccounts(accounts)) return fail("disk", "Could not save the new profile.");
+        markOfflineAccountUsed(fresh.uuid);
+        return ok(json{{"uuid", fresh.uuid}, {"name", fresh.name}, {"createdAt", fresh.createdAt}, {"lastUsed", fresh.lastUsed}});
+    }
+    if (method == "deleteOfflineProfile") {
+        const std::string uuid = stringParam(params, "uuid");
+        std::vector<OfflineAccount> accounts = loadOfflineAccounts();
+        std::size_t before = accounts.size();
+        accounts.erase(std::remove_if(accounts.begin(), accounts.end(),
+                                      [&](const OfflineAccount& a) { return a.uuid == uuid; }),
+                       accounts.end());
+        if (accounts.size() == before) return fail("not_found", "No such profile.");
+        if (!saveOfflineAccounts(accounts)) return fail("disk", "Could not remove the profile.");
+        return ok();
+    }
+    if (method == "launchOffline") {
+        const std::string uuid = stringParam(params, "uuid");
+        OfflineAccount account = findOfflineAccount(uuid);
+        if (account.uuid.empty()) return fail("not_found", "No such profile.");
+        if (!startJob("launch", [this, account] { launchOfflineJob(account); })) return fail("busy", "Something else is in progress.");
         return ok();
     }
     if (method == "recheck") {
@@ -961,6 +1032,124 @@ void App::launchJob() {
     mutate([&](json& s) { s["game"]["status"] = gameIdleStatus(); });
 }
 
+void App::launchOfflineJob(const OfflineAccount& account) {
+    // 1. the bundled client is in place
+    setGameProgress("working", {"client", "Preparing the Falcon client", 0, 0});
+    const auto exe = installBundledClient(dataRoot(), client_);
+    if (!exe) return setGameError(exe.error);
+
+    // 2. the game's files, from Mojang (still needed for assets and data)
+    setGameProgress("working", {"account", "Checking game files", 0, 0});
+    if (!files_.isInstalled(options_.gameVersion)) {
+        const auto installed = files_.install(options_.gameVersion, [&](const InstallProgress& p) { setGameProgress("working", p); }, cancel_);
+        if (!installed) {
+            if (installed.error.code == "cancelled") {
+                mutate([&](json& s) { s["game"]["status"] = "missing"; s["game"]["error"] = nullptr; });
+                return;
+            }
+            return setGameError(installed.error);
+        }
+    }
+    if (cancel_.load()) return mutate([&](json& s) { s["game"]["status"] = gameIdleStatus(); });
+
+    // 3. mark the profile as used, then start the client without a Microsoft token
+    markOfflineAccountUsed(account.uuid);
+
+    setGameProgress("working", {"start", "Starting Falcon", 0, 0});
+    const std::optional<fs::path> exportedData = files_.findGameData(options_.gameVersion);
+
+    // Start the client with the offline profile's name and UUID, but no FALCON_MC_TOKEN:
+    // the client skips the ownership check and plays offline (singleplayer, or online-mode=false servers).
+#ifdef _WIN32
+    std::wstring command = quoteArg(exe->wstring()) + L" --assets " + quoteArg(files_.assetsDir(options_.gameVersion).wstring()) +
+                           L" --username " + quoteArg(widen(account.name)) + L" --uuid " + quoteArg(widen(account.uuid)) + L" --offline";
+    if (exportedData && *exportedData != files_.versionDir(options_.gameVersion)) command += L" --data " + quoteArg(exportedData->wstring());
+    command += L" --size 1280x720";
+    logLine("starting the client offline; game data: " + (exportedData ? narrow(exportedData->wstring()) : std::string("none found")));
+    mutate([&](json& s) { s["game"]["data"] = exportedData.has_value(); });
+    const FileSignature clientSignature = verifyFileSignature(*exe, FALCON_LAUNCHER_PUBLISHER);
+    if (clientSignature.state == FileSignature::State::Invalid) {
+        return setGameError({"untrusted", "The Falcon client could not be verified (" + clientSignature.error + "). Nothing was started."});
+    }
+    logLine(clientSignature.state == FileSignature::State::Signed ? "client signed by " + clientSignature.publisher : std::string("client is unsigned (a development build)"));
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::wstring mutableCommand = command;
+    // No FALCON_MC_TOKEN: the client plays offline.
+    const BOOL started = CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE, 0, nullptr, exe->parent_path().c_str(), &si, &pi);
+    const DWORD startError = GetLastError();
+    if (!started) {
+        return setGameError({"spawn", "The game could not be started (error " + std::to_string(startError) + ")."});
+    }
+    CloseHandle(pi.hThread);
+    logLine("started the client offline, process " + std::to_string(pi.dwProcessId));
+    mutate([&](json& s) {
+        s["game"]["status"] = "running";
+        s["game"]["label"] = "Falcon is running";
+        s["game"]["error"] = nullptr;
+        s["account"] = json{{"name", account.name}, {"uuid", account.uuid}, {"offline", true}};
+    });
+    if (hooks_.gameRunning) hooks_.gameRunning(true);
+    while (WaitForSingleObject(pi.hProcess, 500) == WAIT_TIMEOUT) {
+        if (stopping_.load()) break;
+    }
+    CloseHandle(pi.hProcess);
+#else
+    std::vector<std::string> arguments = {exe->string(), "--assets", files_.assetsDir(options_.gameVersion).string(),
+                                          "--username", account.name, "--uuid", account.uuid, "--offline"};
+    if (exportedData && *exportedData != files_.versionDir(options_.gameVersion)) {
+        arguments.push_back("--data");
+        arguments.push_back(exportedData->string());
+    }
+    arguments.push_back("--size");
+    arguments.push_back("1280x720");
+    logLine("starting the client offline; game data: " + (exportedData ? exportedData->string() : std::string("none found")));
+    mutate([&](json& s) { s["game"]["data"] = exportedData.has_value(); });
+    const FileSignature clientSignature = verifyFileSignature(*exe, FALCON_LAUNCHER_PUBLISHER);
+    if (clientSignature.state == FileSignature::State::Invalid) {
+        return setGameError({"untrusted", "The Falcon client could not be verified (" + clientSignature.error + "). Nothing was started."});
+    }
+    logLine(clientSignature.state == FileSignature::State::Signed ? "client signed by " + clientSignature.publisher : std::string("client is unsigned (a development build)"));
+    std::vector<std::string> environment;
+    for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+        if (std::strncmp(*entry, "FALCON_MC_TOKEN=", 16) != 0) environment.emplace_back(*entry);
+    }
+    std::vector<char*> argv, envp;
+    for (std::string& a : arguments) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    for (std::string& e : environment) envp.push_back(e.data());
+    envp.push_back(nullptr);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    const std::string workingDirectory = exe->parent_path().string();
+    posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.c_str());
+    pid_t child = 0;
+    const int startError = posix_spawn(&child, exe->c_str(), &actions, nullptr, argv.data(), envp.data());
+    posix_spawn_file_actions_destroy(&actions);
+    if (startError != 0) {
+        return setGameError({"spawn", "The game could not be started (error " + std::to_string(startError) + ": " + std::strerror(startError) + ")."});
+    }
+    logLine("started the client offline, process " + std::to_string(child));
+    mutate([&](json& s) {
+        s["game"]["status"] = "running";
+        s["game"]["label"] = "Falcon is running";
+        s["game"]["error"] = nullptr;
+        s["account"] = json{{"name", account.name}, {"uuid", account.uuid}, {"offline", true}};
+    });
+    if (hooks_.gameRunning) hooks_.gameRunning(true);
+    for (;;) {
+        int status = 0;
+        const pid_t done = waitpid(child, &status, WNOHANG);
+        if (done == child || (done < 0 && errno != EINTR)) break;
+        if (stopping_.load()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+#endif
+    if (hooks_.gameRunning) hooks_.gameRunning(false);
+    mutate([&](json& s) { s["game"]["status"] = gameIdleStatus(); });
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------
 // Pretend flows (no network, no disk): for working on the UI and for tests of the state machine
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1052,6 +1241,8 @@ void App::applyMockState(const std::string& which) {
             s["phase"] = "home";
             s["auth"]["status"] = "signedIn";
             s["account"] = owner;
+            s["offlineAccounts"] = json::array({{ "uuid", "offline0000000000000001", "name", "Alex", "createdAt", nowSeconds() - 86400 * 7, "lastUsed", nowSeconds() - 3600 },
+                                                { "uuid", "offline0000000000000002", "name", "Sam", "createdAt", nowSeconds() - 86400 * 30, "lastUsed", nowSeconds() - 86400 * 2 }});
             s["game"]["status"] = which == "missing" ? "missing" : "ready";
             if (which == "notowned") s["account"]["owns"] = false;
             if (which == "nodata") s["game"]["data"] = false;

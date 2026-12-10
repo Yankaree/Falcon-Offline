@@ -23,6 +23,14 @@ export interface Account {
   avatar: string;
 }
 
+/** A locally kept offline profile: lets Falcon start without a Microsoft account. */
+export interface OfflineAccount {
+  uuid: string;
+  name: string;
+  createdAt: number;
+  lastUsed: number;
+}
+
 /** A file in the mods folder that is an optimization mod (or needs one): Falcon does not support those, whoever put them there. */
 export interface BlockedMod {
   file: string;

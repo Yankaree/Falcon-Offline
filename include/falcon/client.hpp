@@ -67,6 +67,7 @@ struct ClientOptions {
     std::optional<std::string> language;             // --language <code>: start in this language (e.g. de_de)
     std::optional<std::string> username;             // --username <name>: the player's name (the launcher passes the account's)
     std::optional<std::string> uuid;                 // --uuid <id>: the player's account id
+    bool offline = false;                            // --offline: play without a Microsoft account (singleplayer, or online-mode=false servers)
     std::string accessToken;                         // FALCON_MC_TOKEN: the account's Minecraft access token (the launcher hands it over; kept for servers in online mode, never printed)
     std::optional<std::filesystem::path> gameDir;    // --game-dir <dir>: the ".minecraft" folder (resourcepacks/ lives in it)
     std::optional<std::filesystem::path> modsDir;    // --mods-dir <dir>: the folder the Mods screen lists (Falcon's own mods folder by default, the game folder's mods/ with --game-dir)

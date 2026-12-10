@@ -89,7 +89,9 @@ int main(int argc, char** argv) {
 #ifdef FALCON_REQUIRE_OWNERSHIP
         // The client that is bundled in the launcher plays only for an account that owns Minecraft: Java Edition. The launcher hands it the account's Minecraft
         // access token and Mojang's servers are asked about it (see platform/ownership.hpp). The Falcon.exe of a development build has no such check.
-        {
+        //
+        // --offline skips the check: the player chose to play without a Microsoft account (singleplayer, or a server that does not check accounts).
+        if (!options.offline) {
             const falcon::OwnershipCheck check = falcon::verifyMinecraftOwnership(options.accessToken, options.uuid.value_or(""), options.username.value_or(""));
             if (!check.ok) throw std::runtime_error(check.message);
         }

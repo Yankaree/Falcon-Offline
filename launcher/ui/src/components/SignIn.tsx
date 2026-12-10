@@ -1,13 +1,24 @@
+import { useState } from 'react';
 import { call } from '../bridge';
 import { Lock, Microsoft, Spinner } from '../icons';
 import { falconLogo } from '../logo';
 import type { LauncherState } from '../types';
 import { ErrorCard } from './ErrorCard';
+import { OfflineProfiles } from './OfflineProfiles';
 
 export function SignIn({ state }: { state: LauncherState }) {
   const { auth } = state;
   const waiting = auth.status === 'waiting';
   const busy = auth.status === 'working';
+  const [showOffline, setShowOffline] = useState(false);
+
+  if (showOffline) {
+    return (
+      <main className="page centered">
+        <OfflineProfiles onChooseMicrosoft={() => setShowOffline(false)} />
+      </main>
+    );
+  }
 
   return (
     <main className="page centered">
@@ -34,6 +45,9 @@ export function SignIn({ state }: { state: LauncherState }) {
                 {busy ? auth.message || 'Signing you in…' : 'Sign in with Microsoft'}
               </button>
               {!busy && auth.message && <div className="auth-note">{auth.message}</div>}
+              <button className="btn text" onClick={() => setShowOffline(true)} style={{ marginTop: 8 }}>
+                Continue without Microsoft &rarr;
+              </button>
               <div className="auth-fine">
                 <Lock size={13} /> {state.app.platform === 'windows' ? 'Your sign-in is stored encrypted for your Windows user only.' : 'Your sign-in is kept in a file that only your user can read.'}
               </div>

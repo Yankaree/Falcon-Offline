@@ -42,6 +42,68 @@ std::optional<std::string> unprotectFromFile(const std::filesystem::path& file) 
 
 }  // namespace launcher
 
+#elif defined(__APPLE__)
+
+#include <Security/Security.h>
+#include <cstring>
+
+namespace launcher {
+
+// macOS: the Keychain. Only this user's keychain can read it; the system backs it up with iCloud Keychain if the user has it on.
+// The file path is not used: the Keychain is a system store keyed by an account name instead of a path.
+bool protectToFile(const std::filesystem::path& /*file*/, const std::string& secret) {
+    // Remove any existing item with this account name first.
+    {
+        CFMutableDictionaryRef query = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                                 &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFStringRef account = CFStringCreateWithCString(kCFAllocatorDefault, "Falcon Launcher", kCFStringEncodingUTF8);
+        CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+        CFDictionarySetValue(query, kSecAttrAccount, account);
+        CFRelease(account);
+        SecItemDelete(query);
+        CFRelease(query);
+    }
+
+    CFMutableDictionaryRef attributes = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                                  &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFStringRef account = CFStringCreateWithCString(kCFAllocatorDefault, "Falcon Launcher", kCFStringEncodingUTF8);
+    CFDictionarySetValue(attributes, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(attributes, kSecAttrAccount, account);
+    CFDictionarySetValue(attributes, kSecValueData, CFDataCreate(kCFAllocatorDefault,
+                                                                 reinterpret_cast<const UInt8*>(secret.data()),
+                                                                 static_cast<CFIndex>(secret.size())));
+    CFDictionarySetValue(attributes, kSecAttrAccessible, kSecAttrAccessibleWhenUnlocked);
+    CFRelease(account);
+
+    OSStatus status = SecItemAdd(attributes, nullptr);
+    CFRelease(attributes);
+    return status == errSecSuccess;
+}
+
+std::optional<std::string> unprotectFromFile(const std::filesystem::path& /*file*/) {
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+                                                             &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFStringRef account = CFStringCreateWithCString(kCFAllocatorDefault, "Falcon Launcher", kCFStringEncodingUTF8);
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrAccount, account);
+    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+    CFRelease(account);
+
+    CFDataRef data = nullptr;
+    OSStatus status = SecItemCopyMatching(query, reinterpret_cast<CFTypeRef*>(&data));
+    CFRelease(query);
+    if (status != errSecSuccess) return std::nullopt;
+
+    const char* bytes = reinterpret_cast<const char*>(CFDataGetBytePtr(data));
+    CFIndex length = CFDataGetLength(data);
+    std::string secret(bytes, length);
+    CFRelease(data);
+    return secret;
+}
+
+}  // namespace launcher
+
 #else
 
 #include <fcntl.h>

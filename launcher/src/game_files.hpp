@@ -37,9 +37,12 @@ struct InstallProgress {
 };
 using ProgressFn = std::function<void(const InstallProgress&)>;
 
-// Where Falcon's data tables are downloaded from: a zip on the GitHub release of this launcher (see data_tables.hpp), and the SHA-256 it must have.
+// Where Falcon's data tables are downloaded from: a zip on the GitHub release of this launcher (see data_tables.hpp), the SHA-256 it must have, and a detached Ed25519 signature
+// whose validity the launcher checks before unpacking anything. The public key (base64-encoded 32 bytes) is what the signature is verified against.
 struct DataTablesSource {
     std::string url, sha256;
+    std::string sigUrl;             // URL of the detached .sig file (empty: signature check skipped)
+    std::string publicKeyBase64;    // base64-encoded Ed25519 public key (empty: signature check skipped)
     std::uint64_t size = 0;
 };
 [[nodiscard]] DataTablesSource builtinDataTables();

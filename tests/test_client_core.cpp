@@ -32,6 +32,17 @@ void test_options() {
     const auto p = falcon::parseOptions(3, plain);
     CHECK(!p.captureLoading && !p.holdLoading);  // off unless asked for
     CHECK(falcon::usageText().find("--hold-loading") != std::string::npos);
+
+    // --offline: play without a Microsoft account.
+    const char* offline[] = {"Falcon", "--offline"};
+    const auto off = falcon::parseOptions(2, offline);
+    CHECK(off.offline);
+    const char* offlineFull[] = {"Falcon", "--offline", "--username", "Alex", "--uuid", "069a79f444e94726a5befca90e38aaf5"};
+    const auto offFull = falcon::parseOptions(6, offlineFull);
+    CHECK(offFull.offline);
+    CHECK(offFull.username && *offFull.username == "Alex");
+    CHECK(offFull.uuid && *offFull.uuid == "069a79f444e94726a5befca90e38aaf5");
+    CHECK(falcon::usageText().find("--offline") != std::string::npos);
 }
 
 // Regression test for "the loading screen never goes away" at a small render distance. A chunk is ready once it and its 8

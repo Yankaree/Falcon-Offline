@@ -86,6 +86,7 @@ std::string usageText() {
            "                          by default the folder that holds the assets folder\n"
            "  --username <name>       The player's name (shown in chat); the launcher passes the account's\n"
            "  --uuid <id>             The player's account id\n"
+           "  --offline               Play without a Microsoft account: singleplayer, or servers that do not check accounts\n"
            "  --game-dir <dir>        The .minecraft folder to use (its resourcepacks/ folder lists the packs)\n"
            "  --mods-dir <dir>        The folder the Mods screen lists (Falcon's own mods folder by default)\n"
            "  --packs <ids>@<s>       Select resource packs (comma-separated ids, lowest priority first, e.g.\n"
@@ -231,6 +232,8 @@ ClientOptions parseOptions(int argc, const char* const* argv) {
             o.username = nextValue(i, argc, argv);
         } else if (arg == "--uuid") {
             o.uuid = nextValue(i, argc, argv);
+        } else if (arg == "--offline") {
+            o.offline = true;
         } else if (arg == "--game-dir") {
             o.gameDir = std::filesystem::path(nextValue(i, argc, argv));
         } else if (arg == "--mods-dir") {

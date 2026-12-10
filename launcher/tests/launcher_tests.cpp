@@ -247,6 +247,76 @@ void test_secure_store() {
 #endif
 }
 
+void test_offline_accounts() {
+    const fs::path file = freshFolder("offline") / "offline_accounts.json";
+
+    // Missing file: nothing to load.
+    CHECK(loadOfflineAccounts(file).empty());
+
+    // Round trip: save two profiles, load them back.
+    std::vector<OfflineAccount> accounts;
+    accounts.push_back(OfflineAccount{"Alex", newOfflineUuid(), 1000, 1000});
+    accounts.push_back(OfflineAccount{"Sam", newOfflineUuid(), 2000, 2000});
+    CHECK(saveOfflineAccounts(file, accounts));
+    auto loaded = loadOfflineAccounts(file);
+    CHECK(loaded.size() == 2);
+    CHECK(loaded[0].name == "Alex" && loaded[0].uuid == accounts[0].uuid && loaded[0].createdAt == 1000 && loaded[0].lastUsed == 1000);
+    CHECK(loaded[1].name == "Sam" && loaded[1].uuid == accounts[1].uuid && loaded[1].createdAt == 2000 && loaded[1].lastUsed == 2000);
+
+    // A profile with an empty name or uuid is never stored.
+    accounts.push_back(OfflineAccount{"", newOfflineUuid(), 3000, 3000});
+    accounts.push_back(OfflineAccount{"NoUuid", "", 4000, 4000});
+    CHECK(saveOfflineAccounts(file, accounts));
+    loaded = loadOfflineAccounts(file);
+    CHECK(loaded.size() == 2);
+
+    // Corrupted file: refused, not trusted.
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << "{ not valid json ";
+    out.close();
+    CHECK(loadOfflineAccounts(file).empty());
+
+    // newOfflineUuid: 32 hex digits, no dashes, and different each time.
+    const std::string a = newOfflineUuid();
+    const std::string b = newOfflineUuid();
+    CHECK(a.size() == 32 && b.size() == 32 && a != b);
+    for (char c : a) CHECK((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+}
+
+void test_launch_offline() {
+    _putenv_s("FALCON_LAUNCHER_HOME", freshFolder("launch_offline").string().c_str());
+    FakeHttp http;
+    Events events;
+    AppOptions options;
+    App app(http, options, hooksFor(events), Blob{});
+
+    // No profiles yet: launching with a made-up uuid is refused.
+    CHECK(parse(app.handleMessage(R"({"id":1,"method":"launchOffline","params":{"uuid":"00000000000000000000000000000000"}}"))["error"]["code"] == "not_found");
+
+    // Create a profile.
+    const json created = parse(app.handleMessage(R"({"id":2,"method":"createOfflineProfile","params":{"name":"OfflineTest"}})");
+    CHECK(created["ok"].get<bool>());
+    const std::string uuid = created["uuid"].get<std::string>();
+    CHECK(!uuid.empty() && uuid.size() == 32);
+
+    // Launching with the new profile's uuid starts a job: ok. (The job itself fails without a bundled client embedded
+    // in the test launcher, but the handler's immediate answer is what this test checks.)
+    CHECK(parse(app.handleMessage(R"({"id":3,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"))["ok"].get<bool>());
+
+    // Let the background job finish.
+    app.waitIdle();
+
+    // A second launch with the same uuid while idle: ok again.
+    CHECK(parse(app.handleMessage(R"({"id":4,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"))["ok"].get<bool>());
+
+    // Listing accounts shows the profile, with lastUsed bumped.
+    const json accounts = parse(app.handleMessage(R"({"id":5,"method":"getOfflineAccounts"})"));
+    CHECK(accounts["ok"].get<bool>());
+    CHECK(accounts["accounts"].size() == 1);
+    CHECK(accounts["accounts"][0]["name"] == "OfflineTest");
+    CHECK(accounts["accounts"][0]["uuid"] == uuid);
+}
+
 void test_browser_sign_in() {
     FakeHttp http;
     AuthService off(http, "");
@@ -1479,6 +1549,8 @@ int main() {
     test_hash_and_encoding();
     test_safe_paths_and_urls();
     test_secure_store();
+    test_offline_accounts();
+    test_launch_offline();
     test_browser_sign_in();
     test_refresh();
     test_avatar();

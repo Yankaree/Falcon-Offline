@@ -41,6 +41,7 @@ add_library(falcon_launcher_core STATIC EXCLUDE_FROM_ALL
     src/url.cpp
     src/sha1.cpp
     src/secure_store.cpp
+    src/offline_accounts.cpp
     src/auth.cpp
     src/game_files.cpp
     src/setup.cpp
@@ -72,6 +73,10 @@ else()
         "${CMAKE_SOURCE_DIR}/src/platform/tls_http.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/dirs.cpp")
     target_link_libraries(falcon_launcher_core PUBLIC OpenSSL::SSL OpenSSL::Crypto Threads::Threads ${CMAKE_DL_LIBS})
+    if(APPLE)
+        // The Keychain (secure_store.cpp, the macOS branch) needs the Security framework.
+        target_link_libraries(falcon_launcher_core PRIVATE "-framework Security")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
