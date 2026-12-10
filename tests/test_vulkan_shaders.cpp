@@ -59,8 +59,8 @@ const std::vector<Expected>& programs() {
          {"uViewProj", "uOffset", "uInstanced", "uFogColor", "uFogRange", "uEnvFog", "uAlphaCut", "uGamma", "uHeldOrigin", "uHeldOn", "uFade"},
          {{"uTex", 1, 0}, {"uHeldLight", 2, 1}, {"uLightmap", 0, 2}},
          {{0, 4}, {1, 2}, {2, 4}, {3, 4}, {4, 3}}},
-        {"entity", {"uProj", "uLight", "uTint", "uHurt"}, {{"uSkin", 0, 0}}, {{0, 3}, {1, 2}, {2, 1}}},
-        {"arm", {"uProj", "uLight"}, {{"uSkin", 0, 0}}, {{0, 3}, {1, 2}, {2, 1}}},
+        {"entity", {"uProj", "uLight", "uTint", "uHurt", "uFogColor", "uFogRange", "uEnvFog"}, {{"uSkin", 0, 0}}, {{0, 3}, {1, 2}, {2, 1}}},
+        {"arm", {"uProj", "uLight", "uFogColor", "uFogRange", "uEnvFog"}, {{"uSkin", 0, 0}}, {{0, 3}, {1, 2}, {2, 1}}},
         {"panorama", {"uProjection", "uView"}, {{"uSky", 3, 0}}, {{0, 3}}},
         {"blur", {"uInSize", "uBlurDir", "uRadius"}, {{"uInput", 0, 0}}, {}},
         {"sprite",
@@ -92,6 +92,12 @@ void testProgram(const Expected& e) {
     }
     std::set<std::string> want(e.uniforms.begin(), e.uniforms.end()), have;
     for (const auto& [name, offset] : offsets) have.insert(name);
+    if (want != have) {
+        std::string missing, extra;
+        for (const auto& n : want) if (!have.count(n)) missing += n + " ";
+        for (const auto& n : have) if (!want.count(n)) extra += n + " ";
+        std::fprintf(stderr, "  %s: missing [%s] extra [%s]\n", e.program, missing.c_str(), extra.c_str());
+    }
     CHECK(want == have);
     CHECK(v.blockSize <= 1024u && f.blockSize <= 1024u);
 
