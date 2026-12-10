@@ -283,40 +283,6 @@ void test_offline_accounts() {
     for (char c : a) CHECK((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
 }
 
-void test_launch_offline() {
-    _putenv_s("FALCON_LAUNCHER_HOME", freshFolder("launch_offline").string().c_str());
-    FakeHttp http;
-    Events events;
-    AppOptions options;
-    App app(http, options, hooksFor(events), Blob{});
-
-    // No profiles yet: launching with a made-up uuid is refused.
-    CHECK(parse(app.handleMessage(R"({"id":1,"method":"launchOffline","params":{"uuid":"00000000000000000000000000000000"}}"))["error"]["code"] == "not_found");
-
-    // Create a profile.
-    const json created = parse(app.handleMessage(R"({"id":2,"method":"createOfflineProfile","params":{"name":"OfflineTest"}})");
-    CHECK(created["ok"].get<bool>());
-    const std::string uuid = created["uuid"].get<std::string>();
-    CHECK(!uuid.empty() && uuid.size() == 32);
-
-    // Launching with the new profile's uuid starts a job: ok. (The job itself fails without a bundled client embedded
-    // in the test launcher, but the handler's immediate answer is what this test checks.)
-    CHECK(parse(app.handleMessage(R"({"id":3,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"))["ok"].get<bool>());
-
-    // Let the background job finish.
-    app.waitIdle();
-
-    // A second launch with the same uuid while idle: ok again.
-    CHECK(parse(app.handleMessage(R"({"id":4,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"))["ok"].get<bool>());
-
-    // Listing accounts shows the profile, with lastUsed bumped.
-    const json accounts = parse(app.handleMessage(R"({"id":5,"method":"getOfflineAccounts"})"));
-    CHECK(accounts["ok"].get<bool>());
-    CHECK(accounts["accounts"].size() == 1);
-    CHECK(accounts["accounts"][0]["name"] == "OfflineTest");
-    CHECK(accounts["accounts"][0]["uuid"] == uuid);
-}
-
 void test_browser_sign_in() {
     FakeHttp http;
     AuthService off(http, "");
@@ -831,6 +797,40 @@ bool waitFor(App& app, const std::function<bool(const json&)>& condition, int se
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     return false;
+}
+
+void test_launch_offline() {
+    _putenv_s("FALCON_LAUNCHER_HOME", freshFolder("launch_offline").string().c_str());
+    FakeHttp http;
+    Events events;
+    AppOptions options;
+    App app(http, options, hooksFor(events), Blob{});
+
+    // No profiles yet: launching with a made-up uuid is refused.
+    CHECK(parse(app.handleMessage(R"({"id":1,"method":"launchOffline","params":{"uuid":"00000000000000000000000000000000"}}"))["error"]["code"] == "not_found");
+
+    // Create a profile.
+    const json created = parse(app.handleMessage(R"({"id":2,"method":"createOfflineProfile","params":{"name":"OfflineTest"}})");
+    CHECK(created["ok"].get<bool>());
+    const std::string uuid = created["uuid"].get<std::string>();
+    CHECK(!uuid.empty() && uuid.size() == 32);
+
+    // Launching with the new profile's uuid starts a job: ok. (The job itself fails without a bundled client embedded
+    // in the test launcher, but the handler's immediate answer is what this test checks.)
+    CHECK(parse(app.handleMessage(R"({"id":3,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"))["ok"].get<bool>());
+
+    // Let the background job finish.
+    app.waitIdle();
+
+    // A second launch with the same uuid while idle: ok again.
+    CHECK(parse(app.handleMessage(R"({"id":4,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"))["ok"].get<bool>());
+
+    // Listing accounts shows the profile, with lastUsed bumped.
+    const json accounts = parse(app.handleMessage(R"({"id":5,"method":"getOfflineAccounts"})"));
+    CHECK(accounts["ok"].get<bool>());
+    CHECK(accounts["accounts"].size() == 1);
+    CHECK(accounts["accounts"][0]["name"] == "OfflineTest");
+    CHECK(accounts["accounts"][0]["uuid"] == uuid);
 }
 
 void test_messages() {
