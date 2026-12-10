@@ -74,7 +74,7 @@ else()
         "${CMAKE_SOURCE_DIR}/src/platform/dirs.cpp")
     target_link_libraries(falcon_launcher_core PUBLIC OpenSSL::SSL OpenSSL::Crypto Threads::Threads ${CMAKE_DL_LIBS})
     if(APPLE)
-        // The Keychain (secure_store.cpp, the macOS branch) needs the Security framework.
+        # The Keychain (secure_store.cpp, the macOS branch) needs the Security framework.
         target_link_libraries(falcon_launcher_core PRIVATE "-framework Security")
     endif()
 endif()
