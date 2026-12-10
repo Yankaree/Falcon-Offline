@@ -63,8 +63,14 @@ void WorldRenderer::render(const Camera& camera, int framebufferWidth, int frame
     models_.animate(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() * 20.0);  // water, lava and fire move
     const float aspect = static_cast<float>(framebufferWidth) / static_cast<float>(std::max(1, framebufferHeight));
     const float farPlane = farPlaneFor(drawRadius(renderDistance), camera.y);
+    // The near plane follows the far one, but only from high above the world, which is where the far plane grows with the
+    // camera's height: the depth buffer's precision at 300 blocks is about (300^2 / (near * 2^24)), so with the 5 cm near
+    // plane of the ground it falls to a fifth of a block and two surfaces a snow layer apart (0.125 blocks) fight — the
+    // z-fighting seen from high up. Up there nothing can be within 12 cm of the eye either, so raising the near plane costs
+    // nothing that is visible; on the ground it stays 5 cm, so nothing that was drawn before is clipped now.
+    const float nearPlane = camera.y > 256.0 ? std::clamp(farPlane / 4096.0f, 0.05f, 0.25f) : 0.05f;
     const Matrix4f view = cameraView(camera);
-    const Matrix4f viewProj = perspective(camera.fov, aspect, 0.05f, farPlane) * view;
+    const Matrix4f viewProj = perspective(camera.fov, aspect, nearPlane, farPlane) * view;
     lastViewProj_ = viewProj;
     lastFarPlane_ = farPlane;
     const auto checkWorldGl = [](const char* where) {
