@@ -103,7 +103,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -117,7 +117,7 @@ jobs:
 
       - uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/ccache
+          path: .ccache
           key: macos-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
           restore-keys: macos-${{ matrix.arch }}-
 
