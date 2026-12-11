@@ -364,7 +364,7 @@ jobs:
           retention-days: 7
 
   release-linux:
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'release'
     name: Linux release
     runs-on: ubuntu-22.04
     env:
