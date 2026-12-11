@@ -813,7 +813,7 @@ void test_launch_offline() {
     // Create a profile.
     const json created = parse(app.handleMessage(R"({"id":2,"method":"createOfflineProfile","params":{"name":"OfflineTest"}})"  ));
     CHECK(created["ok"].get<bool>());
-    const std::string uuid = created["uuid"].get<std::string>();
+    const std::string uuid = created["result"]["uuid"].get<std::string>();
     CHECK(!uuid.empty() && uuid.size() == 32);
 
     // Launching with the new profile's uuid starts a job: ok. (The job itself fails without a bundled client embedded
@@ -831,9 +831,9 @@ void test_launch_offline() {
     // Listing accounts shows the profile, with lastUsed bumped.
     const json accounts = parse(app.handleMessage(R"({"id":5,"method":"getOfflineAccounts"})"));
     CHECK(accounts["ok"].get<bool>());
-    CHECK(accounts["accounts"].size() == 1);
-    CHECK(accounts["accounts"][0]["name"] == "OfflineTest");
-    CHECK(accounts["accounts"][0]["uuid"] == uuid);
+    CHECK(accounts["result"]["accounts"].size() == 1);
+    CHECK(accounts["result"]["accounts"][0]["name"] == "OfflineTest");
+    CHECK(accounts["result"]["accounts"][0]["uuid"] == uuid);
 }
 
 void test_messages() {
