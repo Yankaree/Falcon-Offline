@@ -147,7 +147,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Packages
-        run: brew install openssl@3 ninja ccache
+        timeout-minutes: 8
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: brew install --formula ninja ccache openssl@3
 
       - uses: actions/setup-node@v4
         with:
@@ -217,7 +220,15 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Packages
-        run: choco install ninja --no-progress --force
+        timeout-minutes: 8
+        run: |
+          $progressPreference = 'SilentlyContinue'
+          # Pre-built ninja binary: nhanh hơn choco, không build từ source trên runner
+          $ninjaDir = "${env:RUNNER_TEMP}/ninja"
+          New-Item -ItemType Directory -Path $ninjaDir -Force | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/ninja-build/ninja/releases/download/v1.12.0/ninja-win.zip" -OutFile "${env:TEMP}/ninja.zip"
+          Expand-Archive -Path "${env:TEMP}/ninja.zip" -DestinationPath $ninjaDir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $ninjaDir
 
       - name: Configure
         run: cmake --preset release -DFALCON_BUILD_LAUNCHER=ON
