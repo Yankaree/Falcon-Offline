@@ -62,8 +62,8 @@ jobs:
 
       - name: Launcher and game integration tests
         run: |
-          dist-launcher/FalconLauncher --selftest-signin
-          dist-launcher/FalconLauncher --selftest-install "${{ runner.temp }}/game"
+          xvfb-run -a dist-launcher/FalconLauncher --selftest-signin
+          xvfb-run -a dist-launcher/FalconLauncher --selftest-install "${{ runner.temp }}/game"
           xvfb-run -a ctest --test-dir build --output-on-failure -R "falcon_(tests|worldgen_tests|worldgen_chunk_tests|item_tests|world_tests|net_tests|logic_tests)"
         env:
           GDK_BACKEND: x11
