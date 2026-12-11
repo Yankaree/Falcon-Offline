@@ -57,6 +57,7 @@ jobs:
           cmake --preset release -DFALCON_STATIC_OPENSSL=ON -DFALCON_BUILD_LAUNCHER=ON
           cmake --build --preset release --parallel 4
           cmake --build --preset launcher --parallel 4
+          cmake --build build --target falcon_make_world --parallel 4
           xvfb-run -a cmake --build --preset check --parallel 4
 
       - name: Launcher and game integration tests
@@ -72,11 +73,11 @@ jobs:
 
       - name: Online and offline gameplay smoke tests
         run: |
-          cmake -E make_directory "${{ runner.temp }}/scratch/saves" "${{ runner.temp }}/scratch-offline/saves"
+          cmake -E make_directory shots "${{ runner.temp }}/scratch/saves" "${{ runner.temp }}/scratch-offline/saves"
           build/tests/falcon_make_world "${{ runner.temp }}/scratch/saves" "CI World" 12345 creative
-          timeout 240 xvfb-run -a build/Falcon --assets "${{ runner.temp }}/game/26.3/assets" --data "${{ runner.temp }}/game/26.3" --game-dir "${{ runner.temp }}/scratch" --play "CI World" --mute --render-distance 8@0.5 --gamemode creative --cam 96.5,72,73.5,-35,12 --size 1280x720
+          timeout 240 xvfb-run -a build/Falcon --assets "${{ runner.temp }}/game/26.3/assets" --data "${{ runner.temp }}/game/26.3" --game-dir "${{ runner.temp }}/scratch" --play "CI World" --mute --render-distance 8@0.5 --gamemode creative --cam 96.5,72,73.5,-35,12 --size 1280x720 --capture shots/world.png --capture-after 12
           build/tests/falcon_make_world "${{ runner.temp }}/scratch-offline/saves" "Offline World" 12345 creative
-          timeout 240 xvfb-run -a build/Falcon --assets "${{ runner.temp }}/game/26.3/assets" --data "${{ runner.temp }}/game/26.3" --game-dir "${{ runner.temp }}/scratch-offline" --offline --username OfflinePlayer --play "Offline World" --mute --render-distance 8@0.5 --gamemode creative --cam 96.5,72,73.5,-35,12 --size 1280x720
+          timeout 240 xvfb-run -a build/Falcon --assets "${{ runner.temp }}/game/26.3/assets" --data "${{ runner.temp }}/game/26.3" --game-dir "${{ runner.temp }}/scratch-offline" --offline --username OfflinePlayer --play "Offline World" --mute --render-distance 8@0.5 --gamemode creative --cam 96.5,72,73.5,-35,12 --size 1280x720 --capture shots/world-offline.png --capture-after 12
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
 
