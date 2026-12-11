@@ -50,7 +50,7 @@ jobs:
             libgl1-mesa-dev libgl1-mesa-dri xvfb \
             libgtk-3-dev libwebkit2gtk-4.1-dev
 
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: hendrikmuhs/ccache-action@850ade0532c4aa5f6eb9170975df7d7166e5ae24
         with:
           key: linux-${{ github.sha }}
           restore-keys: linux-
@@ -153,7 +153,7 @@ jobs:
         with:
           node-version: 20
 
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: hendrikmuhs/ccache-action@850ade0532c4aa5f6eb9170975df7d7166e5ae24
         with:
           key: macos-${{ github.sha }}
           restore-keys: macos-
@@ -256,7 +256,7 @@ jobs:
             libgtk-3-dev libwebkit2gtk-4.1-dev \
             glslang-tools mesa-vulkan-drivers vulkan-validationlayers libvulkan1 vulkan-tools
 
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: hendrikmuhs/ccache-action@850ade0532c4aa5f6eb9170975df7d7166e5ae24
         with:
           key: vulkan-${{ github.sha }}
           restore-keys: |
@@ -387,7 +387,7 @@ jobs:
             libxkbcommon-dev libwayland-dev wayland-protocols extra-cmake-modules \
             libgl1-mesa-dev libgtk-3-dev libwebkit2gtk-4.1-dev
 
-      - uses: hendrikmuhs/ccache-action@v1.2
+      - uses: hendrikmuhs/ccache-action@850ade0532c4aa5f6eb9170975df7d7166e5ae24
         with:
           key: release-linux
           restore-keys: linux-
