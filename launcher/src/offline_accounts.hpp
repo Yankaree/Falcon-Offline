@@ -18,9 +18,11 @@ struct OfflineAccount {
     std::int64_t lastUsed = 0;   // seconds since the epoch when it was last used to launch
 };
 
-// The offline accounts kept on disk (next to account.bin): a small JSON array, protected the same way
-// as the Microsoft sign-in (DPAPI on Windows, mode 0600 on Linux/macOS). A profile with an empty name
-// or uuid is never stored.
+// The offline accounts kept on disk (next to account.bin): a small JSON array, stored as a plaintext
+// file with mode 0600 on POSIX (Linux and macOS) and default folder permissions on Windows. Offline
+// profile data (name, UUID, timestamps) is not a credential — unlike the Microsoft refresh token in
+// account.bin it does not need encryption, only filesystem-level protection from other users. A
+// profile with an empty name or uuid is never stored.
 std::vector<OfflineAccount> loadOfflineAccounts(const std::filesystem::path& file);
 bool saveOfflineAccounts(const std::filesystem::path& file, const std::vector<OfflineAccount>& accounts);
 

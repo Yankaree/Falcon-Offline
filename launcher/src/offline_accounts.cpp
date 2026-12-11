@@ -56,13 +56,15 @@ bool saveOfflineAccounts(const std::filesystem::path& file, const std::vector<Of
     temp += ".tmp";
 #ifdef _WIN32
     // Windows: rely on the OS file permissions of the launcher data folder.
-    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out << accountsJson(accounts);
-    out.close();
+    // writeFileAtomic handles flush + atomic rename for durability.
+    if (!writeFileAtomic(temp, accountsJson(accounts))) return false;
     std::error_code ec2;
     std::filesystem::rename(temp, file, ec2);
-    return !ec2;
+    if (ec2) {
+        std::filesystem::remove(temp, ec2);
+        return false;
+    }
+    return true;
 #else
     // POSIX: mode 0600, atomic temp+rename — same pattern as secure_store on Linux.
     const int descriptor = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
