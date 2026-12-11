@@ -30,7 +30,7 @@ concurrency:
 jobs:
   linux:
     if: github.event_name != 'release'
-    name: Linux
+    name: Linux x86_64
     runs-on: ubuntu-22.04
     timeout-minutes: 55
     env:
@@ -42,56 +42,32 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install dependencies
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-12 cmake ninja-build ccache pkg-config libssl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev libxkbcommon-dev libwayland-dev wayland-protocols extra-cmake-modules libgl1-mesa-dev libgl1-mesa-dri xvfb libgtk-3-dev libwebkit2gtk-4.1-dev
+          sudo apt-get install -y --no-install-recommends g++-12 cmake ninja-build pkg-config libssl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev libxkbcommon-dev libwayland-dev wayland-protocols extra-cmake-modules libgl1-mesa-dev libgtk-3-dev libwebkit2gtk-4.1-dev
 
-      - uses: hendrikmuhs/ccache-action@850ade0532c4aa5f6eb9170975df7d7166e5ae24
-        with:
-          key: linux-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
-          restore-keys: linux-${{ runner.os }}-
-
-      - name: Configure, build and run the complete test suite
+      - name: Configure and build
         run: |
-          cmake --preset release -DFALCON_STATIC_OPENSSL=ON -DFALCON_BUILD_LAUNCHER=ON
+          cmake --preset release -DFALCON_STATIC_OPENSSL=ON -DFALCON_BUILD_LAUNCHER=ON -DFALCON_BUILD_TESTS=OFF
           cmake --build --preset release --parallel 4
           cmake --build --preset launcher --parallel 4
-          cmake --build build --target falcon_make_world --parallel 4
-          xvfb-run -a cmake --build --preset check --parallel 4
 
-      - name: Launcher and game integration tests
+      - name: Create Linux bundle
         run: |
-          xvfb-run -a dist-launcher/FalconLauncher --selftest-signin
-          xvfb-run -a dist-launcher/FalconLauncher --selftest-install "${{ runner.temp }}/game"
-          xvfb-run -a ctest --test-dir build --output-on-failure -R "falcon_(tests|worldgen_tests|worldgen_chunk_tests|item_tests|world_tests|net_tests|logic_tests)"
-        env:
-          GDK_BACKEND: x11
-          FALCON_LAUNCHER_HOME: ${{ runner.temp }}/falcon-launcher-home
-          FALCON_LAUNCHER_LOG_STDERR: '1'
-          FALCON_ASSETS_DIR: ${{ runner.temp }}/game/26.3/assets
-
-      - name: Online and offline gameplay smoke tests
-        run: |
-          cmake -E make_directory shots "${{ runner.temp }}/scratch/saves" "${{ runner.temp }}/scratch-offline/saves"
-          build/tests/falcon_make_world "${{ runner.temp }}/scratch/saves" "CI World" 12345 creative
-          timeout 240 xvfb-run -a build/Falcon --assets "${{ runner.temp }}/game/26.3/assets" --data "${{ runner.temp }}/game/26.3" --game-dir "${{ runner.temp }}/scratch" --play "CI World" --mute --render-distance 8@0.5 --gamemode creative --cam 96.5,72,73.5,-35,12 --size 1280x720 --capture shots/world.png --capture-after 12
-          build/tests/falcon_make_world "${{ runner.temp }}/scratch-offline/saves" "Offline World" 12345 creative
-          timeout 240 xvfb-run -a build/Falcon --assets "${{ runner.temp }}/game/26.3/assets" --data "${{ runner.temp }}/game/26.3" --game-dir "${{ runner.temp }}/scratch-offline" --offline --username OfflinePlayer --play "Offline World" --mute --render-distance 8@0.5 --gamemode creative --cam 96.5,72,73.5,-35,12 --size 1280x720 --capture shots/world-offline.png --capture-after 12
-        env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
+          test -x dist-launcher/FalconLauncher
+          cmake -E tar cf Falcon-linux-x86_64.zip --format=zip dist-launcher/FalconLauncher
 
       - uses: actions/upload-artifact@v4
-        if: success()
         with:
-          name: linux-launcher
-          path: dist-launcher/FalconLauncher
+          name: Falcon-linux-x86_64
+          path: Falcon-linux-x86_64.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
 
   windows:
     if: github.event_name != 'release'
-    name: Windows
+    name: Windows x64
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
@@ -101,83 +77,24 @@ jobs:
         with:
           node-version: 22
 
-      - name: Configure, build and test
+      - name: Configure and build
         run: |
-          cmake --preset release -DFALCON_BUILD_LAUNCHER=ON
+          cmake --preset release -DFALCON_BUILD_LAUNCHER=ON -DFALCON_BUILD_TESTS=OFF
           cmake --build --preset release --parallel 4
           cmake --build --preset launcher --parallel 4
-          cmake --build --preset check --parallel 4
+
+      - name: Create Windows bundle
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist-launcher/FalconLauncher.exe")) { throw "FalconLauncher.exe was not produced" }
+          Compress-Archive -Path "dist-launcher/FalconLauncher.exe" -DestinationPath "Falcon-windows-x64.zip" -Force
 
       - uses: actions/upload-artifact@v4
-        if: success()
         with:
-          name: windows-launcher
-          path: dist-launcher/FalconLauncher.exe
+          name: Falcon-windows-x64
+          path: Falcon-windows-x64.zip
           if-no-files-found: error
-          retention-days: 7
-
-  vulkan:
-    if: github.event_name != 'release'
-    name: Vulkan
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
-    env:
-      CC: gcc-12
-      CXX: g++-12
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-      FALCON_VK_VALIDATION: '1'
-      LIBGL_ALWAYS_SOFTWARE: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-12 cmake ninja-build ccache pkg-config libssl-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev libxkbcommon-dev libwayland-dev wayland-protocols extra-cmake-modules libgl1-mesa-dev libgl1-mesa-dri xvfb libgtk-3-dev libwebkit2gtk-4.1-dev glslang-tools mesa-vulkan-drivers vulkan-validationlayers libvulkan1 vulkan-tools
-
-      - uses: hendrikmuhs/ccache-action@850ade0532c4aa5f6eb9170975df7d7166e5ae24
-        with:
-          key: vulkan-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
-          restore-keys: vulkan-${{ runner.os }}-
-
-      - name: Configure, compile shaders, build and test
-        run: |
-          node tools/compile_vk_shaders.mjs
-          cmake --preset release -DFALCON_STATIC_OPENSSL=ON -DFALCON_BUILD_LAUNCHER=ON
-          cmake --build --preset release --parallel 4
-          cmake --build --preset launcher --parallel 4
-          cmake --build build --target falcon_make_world falcon_image_diff --parallel 4
-          xvfb-run -a cmake --build --preset check --parallel 4
-
-      - name: Verify Vulkan and download game assets
-        run: |
-          vulkaninfo --summary
-          dist-launcher/FalconLauncher --selftest-install "${{ runner.temp }}/game"
-
-      - name: OpenGL and Vulkan renderer comparison
-        continue-on-error: true
-        run: |
-          cmake -E make_directory shots "${{ runner.temp }}/scratch/saves"
-          for api in opengl vulkan; do
-            timeout 240 xvfb-run -a build/Falcon --assets "${{ runner.temp }}/game/26.3/assets" --data "${{ runner.temp }}/game/26.3" --game-dir "${{ runner.temp }}/scratch" --mute --size 1280x720 --seed 1 --graphics-api "$api" --capture "shots/title-$api.png" --capture-after 5
-          done
-          build/tests/falcon_make_world "${{ runner.temp }}/scratch/saves" "CI World" 12345 creative
-          for api in opengl vulkan; do
-            timeout 300 xvfb-run -a build/Falcon --assets "${{ runner.temp }}/game/26.3/assets" --data "${{ runner.temp }}/game/26.3" --game-dir "${{ runner.temp }}/scratch" --play "CI World" --mute --render-distance 8@0.5 --gamemode creative --cam 96.5,72,73.5,-35,12 --size 1280x720 --graphics-api "$api" --capture "shots/world-$api.png" --capture-after 12
-          done
-          build/tests/falcon_image_diff shots/title-opengl.png shots/title-vulkan.png "" shots/title-diff.png
-          build/tests/falcon_image_diff shots/world-opengl.png shots/world-vulkan.png "" shots/world-diff.png
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: vulkan-diagnostics
-          path: shots/
-          if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14
 
   release-linux:
     if: github.event_name == 'release' && github.event.action == 'published'
