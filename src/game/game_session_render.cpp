@@ -365,7 +365,15 @@ void GameSession::refreshSystemLines() {
 std::vector<std::string> GameSession::debugLinesRight() const {
     std::vector<std::string> lines;
     const SystemInfo& pc = systemInfo();
+#if defined(_MSC_VER)
+    lines.push_back(format("C++20 (MSVC %d.%d), %d bit", _MSC_VER / 100, _MSC_VER % 100, static_cast<int>(sizeof(void*) * 8)));
+#elif defined(__clang__)
+    lines.push_back(format("C++20 (Clang %d.%d.%d), %d bit", __clang_major__, __clang_minor__, __clang_patchlevel__, static_cast<int>(sizeof(void*) * 8)));
+#elif defined(__GNUC__)
     lines.push_back(format("C++20 (GCC %d.%d.%d), %d bit", __GNUC__, __GNUC_MINOR__, __GNUC_PATCHLEVEL__, static_cast<int>(sizeof(void*) * 8)));
+#else
+    lines.push_back(format("C++20 (%d bit)", static_cast<int>(sizeof(void*) * 8)));
+#endif
     if (systemMemory_.total > 0) {
         lines.push_back("System RAM: " + formatByteSize(systemMemory_.total) + " (" + formatByteSize(systemMemory_.available) + " free)");
     }
