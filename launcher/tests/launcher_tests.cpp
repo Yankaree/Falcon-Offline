@@ -526,7 +526,7 @@ FakeMojang buildMojang(FakeHttp& http, const std::string& version) {
         for (const std::string& name : GameFiles::dataTableFiles()) tables.emplace_back(name, "{\"table\":\"" + name + "\"}");
         tables.emplace_back("evil.txt", "x");
         m.tablesZip = makeZip(tables);
-        m.tables = {"https://tables.test/falcon-data-26.3.zip", sha256Hex(m.tablesZip), m.tablesZip.size()};
+        m.tables = DataTablesSource{"https://tables.test/falcon-data-26.3.zip", sha256Hex(m.tablesZip), "", "", m.tablesZip.size()};
         http.on("GET", m.tables.url, {FakeHttp::reply(200, m.tablesZip)});
     }
     http.on("GET", "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json", {FakeHttp::reply(200, m.manifest)});
@@ -622,7 +622,7 @@ void test_game_file_install() {
         const std::string zip = makeZip(partial);
         FakeHttp shortHttp;
         const FakeMojang u = buildMojang(shortHttp, "26.3");
-        const DataTablesSource shortTables{u.tables.url, sha256Hex(zip), zip.size()};
+        const DataTablesSource shortTables{u.tables.url, sha256Hex(zip), "", "", zip.size()};
         shortHttp.on("GET", u.tables.url, {FakeHttp::reply(200, zip)});
         GameFiles lacking(shortHttp, freshFolder("lacking"), shortTables);
         CHECK(lacking.install("26.3", nullptr, cancel).error.code == "corrupt" && !lacking.hasTables("26.3"));
@@ -807,23 +807,26 @@ void test_launch_offline() {
     App app(http, options, hooksFor(events), Blob{});
 
     // No profiles yet: launching with a made-up uuid is refused.
-    CHECK(parse(app.handleMessage(R"({"id":1,"method":"launchOffline","params":{"uuid":"00000000000000000000000000000000"}}"))["error"]["code"] == "not_found");
+    const json resp1 = parse(app.handleMessage(R"({"id":1,"method":"launchOffline","params":{"uuid":"00000000000000000000000000000000"}})"  ));
+    CHECK(resp1["error"]["code"] == "not_found");
 
     // Create a profile.
-    const json created = parse(app.handleMessage(R"({"id":2,"method":"createOfflineProfile","params":{"name":"OfflineTest"}})");
+    const json created = parse(app.handleMessage(R"({"id":2,"method":"createOfflineProfile","params":{"name":"OfflineTest"}})"  ));
     CHECK(created["ok"].get<bool>());
     const std::string uuid = created["uuid"].get<std::string>();
     CHECK(!uuid.empty() && uuid.size() == 32);
 
     // Launching with the new profile's uuid starts a job: ok. (The job itself fails without a bundled client embedded
     // in the test launcher, but the handler's immediate answer is what this test checks.)
-    CHECK(parse(app.handleMessage(R"({"id":3,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"))["ok"].get<bool>());
+    const json resp3 = parse(app.handleMessage(R"({"id":3,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"));
+    CHECK(resp3["ok"].get<bool>());
 
     // Let the background job finish.
     app.waitIdle();
 
     // A second launch with the same uuid while idle: ok again.
-    CHECK(parse(app.handleMessage(R"({"id":4,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"))["ok"].get<bool>());
+    const json resp4 = parse(app.handleMessage(R"({"id":4,"method":"launchOffline","params":{"uuid":")" + uuid + R"("}})"));
+    CHECK(resp4["ok"].get<bool>());
 
     // Listing accounts shows the profile, with lastUsed bumped.
     const json accounts = parse(app.handleMessage(R"({"id":5,"method":"getOfflineAccounts"})"));
