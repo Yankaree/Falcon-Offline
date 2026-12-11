@@ -89,55 +89,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  macos:
-    if: github.event_name != 'release'
-    name: macOS (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15-intel
-            arch: x86_64
-          - runner: macos-15
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
-    env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install dependencies
-        run: brew install --formula ninja ccache openssl@3
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-
-      - uses: actions/cache@v4
-        with:
-          path: .ccache
-          key: macos-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
-          restore-keys: macos-${{ matrix.arch }}-
-
-      - name: Configure, build and test
-        run: |
-          cmake --preset release -DCMAKE_PREFIX_PATH="$(brew --prefix openssl@3)" -DFALCON_BUILD_LAUNCHER=ON
-          cmake --build --preset release --parallel 3
-          cmake --build --preset launcher --parallel 3
-          cmake --build --preset check --parallel 3
-
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: falcon-macos-${{ matrix.arch }}
-          path: |
-            build/Falcon
-            dist-launcher/FalconLauncher.app
-          if-no-files-found: error
-          retention-days: 7
-
   windows:
     if: github.event_name != 'release'
     name: Windows
