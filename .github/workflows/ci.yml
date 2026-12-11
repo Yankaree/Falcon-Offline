@@ -102,6 +102,8 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
+    env:
+      CCACHE_DIR: ${{ runner.temp }}/ccache
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -113,8 +115,9 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
 
-      - uses: hendrikmuhs/ccache-action@850ade0532c4aa5f6eb9170975df7d7166e5ae24
+      - uses: actions/cache@v4
         with:
+          path: ${{ runner.temp }}/ccache
           key: macos-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
           restore-keys: macos-${{ matrix.arch }}-
 
