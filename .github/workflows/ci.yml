@@ -69,6 +69,9 @@ jobs:
       - name: Run complete test suite
         run: xvfb-run -a cmake --build --preset check --parallel 4
 
+      - name: Prepare screenshot and smoke-test directories
+        run: cmake -E make_directory shots "${{ runner.temp }}/scratch" "${{ runner.temp }}/scratch-offline"
+
       - name: Launcher sign-in self-test
         run: xvfb-run -a dist-launcher/FalconLauncher --selftest-signin
         env:
@@ -199,12 +202,16 @@ jobs:
         run: node tools/compile_vk_shaders.mjs
 
       - name: Configure
-        run: cmake --preset release -DFALCON_STATIC_OPENSSL=ON
+        run: cmake --preset release -DFALCON_STATIC_OPENSSL=ON -DFALCON_BUILD_LAUNCHER=ON
 
-      - name: Build Vulkan client and test tools
+      - name: Build Vulkan client, launcher and test tools
         run: |
           cmake --build --preset release --parallel 4
+          cmake --build --preset launcher --parallel 4
           cmake --build build --target falcon_make_world falcon_image_diff falcon_tests --parallel 4
+
+      - name: Prepare Vulkan diagnostics
+        run: cmake -E make_directory shots "${{ runner.temp }}/scratch"
 
       - name: Run Vulkan unit tests
         run: xvfb-run -a build/tests/falcon_tests
