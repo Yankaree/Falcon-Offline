@@ -235,6 +235,10 @@ void test_secure_store() {
     raw[raw.size() / 2] = static_cast<char>(raw[raw.size() / 2] ^ 0x55);  // damaged: refused, not trusted
     writeFileAtomic(file, raw);
     CHECK(!unprotectFromFile(file).has_value() && !unprotectFromFile(file.parent_path() / "missing").has_value());
+#elif defined(__APPLE__)
+    // macOS Keychain: storage is path-independent and not file-based; only verify round-trip through the API.
+    CHECK(unprotectFromFile(file) == std::optional<std::string>("refresh-token-123"));
+    CHECK(!unprotectFromFile(file.parent_path() / "missing").has_value());
 #else
     // Linux keeps it in a file only this user can read (there is no per-user encryption to call): the contents are as they were given, the mode is 0600, nothing else is left behind.
     CHECK(readFile(file, raw) && raw == "refresh-token-123");
@@ -943,6 +947,11 @@ void test_mock_flow() {
 // Every way the sign-in window can end, with the fake network and no setup around it.
 void test_sign_in_outcomes() {
     _putenv_s("FALCON_LAUNCHER_NO_BROWSER", "1");
+#ifdef __APPLE__
+    // The macOS Keychain is a global store keyed by account name, not by file path.
+    // Clear any leftover item from a previous test run so it cannot leak into this one.
+    protectToFile(dataRoot() / "account.bin", "");
+#endif
     const auto run = [](const char* mode, const char* name, const std::function<void(App&, Events&, FakeHttp&)>& check) {
         const fs::path home = freshFolder(name);
         _putenv_s("FALCON_LAUNCHER_HOME", home.string().c_str());
@@ -966,14 +975,22 @@ void test_sign_in_outcomes() {
         const json s = parse(app.stateJson());
         CHECK(s["phase"] == "home" && s["auth"]["status"] == "signedIn" && s["auth"]["error"].is_null() && s["account"]["name"] == "Steve");
         CHECK(events.signInCalls == 1 && http.count("POST", kTokenUrl) == 1);
+#ifndef __APPLE__
+        // macOS Keychain: no account.bin file on disk.
         CHECK(fs::exists(dataRoot() / "account.bin"));
+#endif
     });
     run("cancel", "so_cancel", [&](App& app, Events&, FakeHttp& http) {  // the player closed Microsoft's window: back to the button, no error, no network
         CHECK(signIn(app)["ok"].get<bool>());
         app.waitIdle();
         const json s = parse(app.stateJson());
         CHECK(s["auth"]["status"] == "signedOut" && s["auth"]["error"].is_null() && s["phase"] != "home");
+#ifndef __APPLE__
+        // macOS Keychain: no account.bin file on disk.
         CHECK(http.count("POST", kTokenUrl) == 0 && !fs::exists(dataRoot() / "account.bin"));
+#else
+        CHECK(http.count("POST", kTokenUrl) == 0);
+#endif
     });
     run("denied", "so_denied", [&](App& app, Events&, FakeHttp& http) {  // "No" on Microsoft's page
         CHECK(signIn(app)["ok"].get<bool>());
@@ -1063,8 +1080,12 @@ void test_real_flow() {
     std::string saved;
 #ifdef _WIN32
     CHECK(readFile(home / "account.bin", saved) && saved.find("ms-refresh-SECRET") == std::string::npos);  // the token is not on disk in the clear
+#elif defined(__APPLE__)
+    // macOS Keychain: no account.bin file on disk; the refresh token is in the Keychain instead.
+    auto savedMac = unprotectFromFile(home / "account.bin");
+    CHECK(savedMac.has_value() && savedMac->find("ms-refresh-SECRET") != std::string::npos);
 #else
-    // (Linux and a Mac: in a file only this user can read, see secure_store.cpp, holding the sign-in as the launcher keeps it: the refresh token and the Minecraft one)
+    // (Linux: in a file only this user can read, see secure_store.cpp, holding the sign-in as the launcher keeps it: the refresh token and the Minecraft one)
     CHECK(readFile(home / "account.bin", saved));
     const json signIn = parse(saved);
     CHECK(signIn.is_object() && signIn["refresh"] == "ms-refresh-SECRET");

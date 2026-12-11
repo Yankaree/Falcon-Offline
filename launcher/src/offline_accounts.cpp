@@ -1,11 +1,15 @@
 #include "offline_accounts.hpp"
 
-#include "secure_store.hpp"
 #include "util.hpp"
 
 #include <nlohmann/json.hpp>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <fstream>
+#include <system_error>
 
 namespace launcher {
 
@@ -40,13 +44,46 @@ std::vector<OfflineAccount> accountsFromJson(const std::string& text) {
 }  // namespace
 
 std::vector<OfflineAccount> loadOfflineAccounts(const std::filesystem::path& file) {
-    const auto text = unprotectFromFile(file);
-    if (!text) return {};
-    return accountsFromJson(*text);
+    std::string text;
+    if (!readFile(file, text)) return {};
+    return accountsFromJson(text);
 }
 
 bool saveOfflineAccounts(const std::filesystem::path& file, const std::vector<OfflineAccount>& accounts) {
-    return protectToFile(file, accountsJson(accounts));
+    std::error_code ec;
+    std::filesystem::create_directories(file.parent_path(), ec);
+    std::filesystem::path temp = file;
+    temp += ".tmp";
+#ifdef _WIN32
+    // Windows: rely on the OS file permissions of the launcher data folder.
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out << accountsJson(accounts);
+    out.close();
+    std::error_code ec2;
+    std::filesystem::rename(temp, file, ec2);
+    return !ec2;
+#else
+    // POSIX: mode 0600, atomic temp+rename — same pattern as secure_store on Linux.
+    const int descriptor = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (descriptor < 0) return false;
+    const std::string data = accountsJson(accounts);
+    std::size_t written = 0;
+    bool ok = true;
+    while (ok && written < data.size()) {
+        const ssize_t n = ::write(descriptor, data.data() + written, data.size() - written);
+        if (n <= 0) ok = false;
+        else written += static_cast<std::size_t>(n);
+    }
+    ok = ok && ::fsync(descriptor) == 0;
+    ::close(descriptor);
+    if (ok) std::filesystem::rename(temp, file, ec);
+    if (!ok || ec) {
+        std::filesystem::remove(temp, ec);
+        return false;
+    }
+    return true;
+#endif
 }
 
 std::string newOfflineUuid() {
